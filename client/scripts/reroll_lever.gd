@@ -19,7 +19,6 @@ var _arm: Node3D                  # pivot of the lever
 var _ball: MeshInstance3D
 var _price: Label3D
 var _reels: Array[MeshInstance3D] = []
-var _reel_mat: ShaderMaterial
 var _screen_mat: StandardMaterial3D
 var _hand: Node3D
 var _angle := 0.0                 # current pull, degrees
@@ -41,28 +40,69 @@ void fragment() {
 	float y = UV.y + offset;
 	float sym = floor(y * 3.0);
 	float h = fract(sin(sym * 12.9898) * 43758.5453);
-	vec3 col = h < 0.25 ? vec3(0.95, 0.2, 0.2) : (h < 0.5 ? vec3(0.2, 0.5, 1.0) : (h < 0.75 ? vec3(1.0, 0.78, 0.15) : vec3(0.25, 0.85, 0.35)));
-	float shape = smoothstep(0.32, 0.26, length(vec2(UV.x - 0.5, fract(y * 3.0) - 0.5)));
-	ALBEDO = mix(vec3(0.95, 0.93, 0.86), col, shape) * (0.25 + 0.95 * lit);
+	vec3 col = h < 0.25 ? vec3(0.72, 0.08, 0.16) : (h < 0.5 ? vec3(0.10, 0.16, 0.42) : (h < 0.75 ? vec3(0.92, 0.62, 0.16) : vec3(0.08, 0.38, 0.25)));
+	float cx = abs(UV.x - 0.5);
+	float cy = abs(fract(y * 3.0) - 0.5);
+	float card_edge = smoothstep(0.49, 0.45, max(cx, cy));
+	float pip = smoothstep(0.19, 0.14, length(vec2(cx, cy)));
+	vec3 paper = vec3(0.97, 0.92, 0.78);
+	vec3 face = mix(paper, col, pip);
+	ALBEDO = mix(vec3(0.025, 0.018, 0.025), face, card_edge) * (0.35 + 0.85 * lit);
 }
 """
 
 
 func _ready() -> void:
 	var red := StandardMaterial3D.new()
-	red.albedo_color = Color(0.7, 0.08, 0.1)
-	red.roughness = 0.35
+	red.albedo_color = Color(0.19, 0.025, 0.055) # deep Balatro burgundy
+	red.roughness = 0.28
+	red.metallic = 0.18
 	_cabinet = red
 	var gold := StandardMaterial3D.new()
-	gold.albedo_color = Color(0.9, 0.68, 0.25)
-	gold.metallic = 0.6
-	gold.roughness = 0.3
+	gold.albedo_color = Color(0.95, 0.68, 0.25)
+	gold.metallic = 0.78
+	gold.roughness = 0.22
 	gold.emission_enabled = true
-	gold.emission = Color(0.9, 0.68, 0.25)
-	gold.emission_energy_multiplier = 0.15
-	_box(Vector3(0.1, 0.11, 0.07), Vector3(0, 0.055, 0), red)          # cabinet
-	_box(Vector3(0.104, 0.008, 0.074), Vector3(0, 0.112, 0), gold)    # top trim
-	_box(Vector3(0.084, 0.044, 0.004), Vector3(0, 0.07, 0.036), gold) # window frame
+	gold.emission = Color(0.95, 0.48, 0.12)
+	gold.emission_energy_multiplier = 0.22
+	var dark := StandardMaterial3D.new()
+	dark.albedo_color = Color(0.035, 0.025, 0.045)
+	dark.roughness = 0.22
+	var felt := StandardMaterial3D.new()
+	felt.albedo_color = Color(0.055, 0.16, 0.12)
+	felt.roughness = 0.82
+	var ivory := StandardMaterial3D.new()
+	ivory.albedo_color = Color(0.96, 0.91, 0.76)
+	ivory.roughness = 0.72
+
+	_box(Vector3(0.1, 0.11, 0.07), Vector3(0, 0.055, 0), red) # cabinet body
+	_box(Vector3(0.104, 0.008, 0.074), Vector3(0, 0.112, 0), gold) # crown trim
+	_box(Vector3(0.094, 0.004, 0.072), Vector3(0, 0.018, 0), gold) # bottom trim
+	_box(Vector3(0.086, 0.047, 0.004), Vector3(0, 0.07, 0.036), gold) # reel surround
+	_box(Vector3(0.078, 0.039, 0.003), Vector3(0, 0.07, 0.0385), dark) # inset window
+	# Small title plaque, like the face of a vintage card-game cabinet.
+	_box(Vector3(0.074, 0.018, 0.004), Vector3(0, 0.132, 0.025), gold)
+	_box(Vector3(0.069, 0.014, 0.002), Vector3(0, 0.132, 0.028), dark)
+	var title := Label3D.new()
+	title.text = "BALATRO"
+	title.font_size = 32
+	title.pixel_size = 0.00042
+	title.modulate = Color(1.0, 0.82, 0.42)
+	title.outline_size = 5
+	title.outline_modulate = Color(0.08, 0.025, 0.035)
+	title.position = Vector3(0, 0.132, 0.030)
+	add_child(title)
+	# Four tiny brass corner studs give the front a finished, crafted look.
+	for x in [-0.044, 0.044]:
+		for y in [0.025, 0.105]:
+			var stud := MeshInstance3D.new()
+			var sphere := SphereMesh.new()
+			sphere.radius = 0.0025
+			sphere.height = 0.005
+			stud.mesh = sphere
+			stud.material_override = gold
+			stud.position = Vector3(x, y, 0.040)
+			add_child(stud)
 	var shader := Shader.new()
 	shader.code = REEL_SHADER
 	for i in 3:
@@ -74,22 +114,41 @@ func _ready() -> void:
 		m.shader = shader
 		m.set_shader_parameter("offset", float(i) * 0.37)
 		reel.material_override = m
-		reel.position = Vector3(-0.026 + i * 0.026, 0.07, 0.0385)
+		reel.position = Vector3(-0.026 + i * 0.026, 0.07, 0.042)
 		add_child(reel)
 		_reels.append(reel)
 	# price display under the window
 	_screen_mat = StandardMaterial3D.new()
 	_screen_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_screen_mat.albedo_color = Color(0.05, 0.05, 0.06)
-	_box(Vector3(0.06, 0.02, 0.003), Vector3(0, 0.027, 0.0365), _screen_mat)
+	_screen_mat.albedo_color = Color(0.025, 0.055, 0.045)
+	_screen_mat.emission_enabled = true
+	_screen_mat.emission = Color(0.025, 0.11, 0.065)
+	_screen_mat.emission_energy_multiplier = 0.35
+	_box(Vector3(0.066, 0.023, 0.004), Vector3(0, 0.027, 0.0365), gold)
+	_box(Vector3(0.061, 0.018, 0.003), Vector3(0, 0.027, 0.039), _screen_mat)
 	_price = Label3D.new()
 	_price.text = "REROLL"
-	_price.font_size = 32
-	_price.pixel_size = 0.00045
-	_price.outline_size = 0
-	_price.modulate = Color(0.3, 1.0, 0.5)
-	_price.position = Vector3(0, 0.027, 0.0385)
+	_price.font_size = 30
+	_price.pixel_size = 0.00042
+	_price.outline_size = 4
+	_price.outline_modulate = Color(0.005, 0.025, 0.015)
+	_price.modulate = Color(0.55, 1.0, 0.68)
+	_price.position = Vector3(0, 0.027, 0.041)
 	add_child(_price)
+	# Suit marks on the lower fascia, echoing Balatro's playing-card identity.
+	var suit_names := ["♠", "♥", "♦", "♣"]
+	var suit_colours := [Color(0.72, 0.82, 1.0), Color(0.95, 0.18, 0.24),
+		Color(0.95, 0.48, 0.16), Color(0.25, 0.78, 0.48)]
+	for i in suit_names.size():
+		var suit := Label3D.new()
+		suit.text = suit_names[i]
+		suit.font_size = 24
+		suit.pixel_size = 0.00038
+		suit.outline_size = 3
+		suit.outline_modulate = Color(0.04, 0.015, 0.025)
+		suit.modulate = suit_colours[i]
+		suit.position = Vector3(-0.029 + i * 0.019, 0.006, 0.037)
+		add_child(suit)
 	# the lever on the right side: pivot at mid height, arm up, red ball on top
 	_arm = Node3D.new()
 	_arm.position = Vector3(0.058, 0.06, 0)
@@ -109,10 +168,11 @@ func _ready() -> void:
 	sphere.height = BALL_RADIUS * 2.0
 	_ball.mesh = sphere
 	var ball_mat := StandardMaterial3D.new()
-	ball_mat.albedo_color = Color(0.9, 0.08, 0.1)
-	ball_mat.roughness = 0.25
+	ball_mat.albedo_color = Color(0.82, 0.035, 0.12)
+	ball_mat.metallic = 0.12
+	ball_mat.roughness = 0.18
 	ball_mat.emission_enabled = true
-	ball_mat.emission = Color(0.9, 0.08, 0.1)
+	ball_mat.emission = Color(0.95, 0.025, 0.08)
 	ball_mat.emission_energy_multiplier = GLOW
 	_ball.material_override = ball_mat
 	_ball.position = Vector3(0.006, 0.08 + BALL_RADIUS * 0.6, 0) # (on top of the rod)

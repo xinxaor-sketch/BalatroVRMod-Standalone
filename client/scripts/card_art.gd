@@ -81,7 +81,6 @@ static func material(name, pos, blend := false) -> StandardMaterial3D:
 	_materials[key] = mat
 	return mat
 
-
 ## A Glass Card's base, but much more see-through (the card fan: the room and the cards behind show
 ## through it; rank and suit lie on top in their own layer and stay solid). Cached per material.
 static var _see_through := {}

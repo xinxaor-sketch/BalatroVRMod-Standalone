@@ -78,6 +78,21 @@ func _process(delta: float) -> void:
 			_glitch_next = randf_range(0.04, 0.09) if burst else randf_range(0.4, 1.4)
 			_glove.emission = Color.from_hsv(randf(), 0.9, 1.0) if burst else (RED if left else BLUE)
 			_glove.emission_energy_multiplier = randf_range(1.5, 3.0) if burst else 0.9
+	_update_glove_visibility()
+
+func _update_glove_visibility() -> void: #To remove the beautiful white jimbo glove in VR. 
+	var hand_path := "/user/hand_tracker/left" if left \
+			else "/user/hand_tracker/right"
+	var hand_tracker := XRServer.get_tracker(hand_path) as XRHandTracker
+
+	var optical_hand_tracking := (
+		hand_tracker != null
+		and hand_tracker.has_tracking_data
+		and hand_tracker.hand_tracking_source
+			== XRHandTracker.HAND_TRACKING_SOURCE_UNOBSTRUCTED
+	)
+
+	visible = not optical_hand_tracking
 
 
 ## +1 for the left hand, -1 for the right (everything is mirrored along X).

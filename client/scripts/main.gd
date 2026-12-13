@@ -1,4 +1,5 @@
 extends Node3D
+
 # Balatro in VR – the client.
 # The Balatro mod connects to this program over TCP and mirrors the complete game UI;
 # this script lays it out around the player in VR and sends clicks/hovers/gestures back.
@@ -65,6 +66,10 @@ const JOKER_SPACING := 0.13                     # between pedestals in a row
 const JOKER_ROW_DEPTH := 0.13                   # between the two rows
 const JOKER_ROW_Z := -0.12                      # back row
 const JOKER_SCENES := "res://jokers/%s.tscn"    # one scene per joker key, e.g. j_castle.tscn
+const REMOTE_JOKER_PULL_SPEED := 1.8 # m/s
+const REMOTE_JOKER_HOLD_OFFSET := Vector3(0.0, 0.0, -0.05) #where the joker face the hand (xyz)
+var _held_joker_remote := false
+
 ## The player's own joker figures: <joker key>.glb / .gltf (e.g. j_popcorn.glb, "popcorn.glb" works
 ## too) in this folder replace the figure that comes with the game. "<app>" is the app's own external
 ## documents folder, on the headset Android/data/io.github.balaurent.balatroinvr/files/Documents/custom_jokers
@@ -87,6 +92,12 @@ const CHIP_HIT_RADIUS := 0.13                   # how close the hand must be to 
 const FLICK_SPEED := 0.7                        # m/s: grabbed cards let go this fast towards the table are played
 const FLICK_AIM := 0.25                         # ... roughly towards the blind chip (cos of ~75 degrees) or forward, away from you
 const FLICK_WINDOW := 0.25                      # s: how far back the flick may lie when the grip opens
+
+# Hand-tracking grab is deliberately based on the three non-index fingers
+const HAND_GRAB_CURL_THRESHOLD := 0.80           # lower = fingers must curl further to start a grab
+const HAND_GRAB_RELEASE_THRESHOLD := 0.84        # hysteresis: fingers must open further to release
+const HAND_GRAB_THUMB_CURL_THRESHOLD := 0.75     # seem ok with this val
+const HAND_GRAB_HOLD_TIME := 0.02               # ignore brief tracking noise / accidental closures
 const LAYOUT_FILE := "user://vr_layout.cfg"
 const RENDER_SCALE := 1.3         # pixels per eye (each side) compared to the headset's own default
 const LAYOUT_VERSION := 3                       # v2: pile + slots on the joker board, v3: board reshaped (0.5 x 0.6)
@@ -150,6 +161,9 @@ var _sun: DirectionalLight3D
 var _env: Environment
 var _backdrop := Backdrop.ROOM
 var _layout_placed := false
+var _menu_pinch_latched := false # retained for layout compatibility; no longer drives the menu
+var _calib_left_pinch_latched := false # left-hand thumb/index pinch exits Adjust VR Layout once
+var fan_phase: float = 0.0
 
 # Balatro boot: it loads all assets before mods (and our bridge) start, so we watch for the
 # process itself and show flying cards until the game's main menu is up.
@@ -232,9 +246,15 @@ var _hl_pending := {}           # hand card id -> [selected, time]: our click, u
 var _drag_ghost: Node3D       # card copy following the pointer while dragging
 var _pointer_point := Vector3.ZERO
 var _pointer_valid := false
+var _reticle_juice := 0.0
 
 var _grab_active := false
 var _grabbed: Array = []
+var _hand_grip_states := {}                      # controller instance id -> custom hand-tracking grab state
+var _hand_grip_candidate_time := {}              # controller instance id -> time fingers stayed curled
+var _hand_grip_dispatching := false              # custom events must pass through the normal grip handlers
+var _hand_fist_states := {}                      # controller instance id -> remote Joker fist grab state
+var _hand_fist_candidate_time := {}              # controller instance id -> full-fist hold duration over a Joker
 var _bundle_prev := Vector3.ZERO     # the grabbing hand last frame (for the flick towards the table)
 var _bundle_flicks: Array = []       # [time, velocity] of the grabbing hand over the last moment
 
@@ -287,7 +307,7 @@ func _process(delta: float) -> void:
 	_stars.set_ambient(Time.get_ticks_msec() / 1000.0 < _star_shower_until) # a new star joker's shower
 	_tick_achievements(delta)
 	_confetti.follow(_stars.global_position)
-	if _casino.visible: # the card table stays under the shop and jokers, at the Joker Board's height
+	if _casino != null and _casino.visible: # the card table stays under the shop and jokers, at the Joker Board's height
 		# (the felt 3 mm under where things stand: no gap you could see, and the joker board's mat in
 		# the layout mode lies clearly above it instead of flickering in the same plane)
 		_casino.place_table(_table_frame(), _table_surface_y() - 0.001) # (follows the joker board)
@@ -304,6 +324,7 @@ func _process(delta: float) -> void:
 	_animate_board_items(delta)
 	_update_sell_glow()
 	_update_fan_glow()
+	_animate_hand_fan(delta*2.0)
 	_place_hand_preview()
 	_place_sort_button()
 	if _slider_body != null:
@@ -338,6 +359,8 @@ func _process(delta: float) -> void:
 		if not _layout_placed and _head.global_position.y > 0.5:
 			_place_layout()
 		_update_pointer(_ray_target(), delta)
+		_animate_pointer_feedback(delta)
+		_update_hand_tracking_grips(delta)
 		if _calibrating:
 			_update_calibration(delta)
 			return
@@ -440,18 +463,22 @@ func _handle_message(line: String) -> void:
 				"quit_vr":
 					_on_menu_action("quit_vr") # "QUIT VR" in the game's main menu; Balatro keeps running
 				"shop_buy", "card_used":
-					if msg["data"].get("event", "") == "card_used" and _vr: # Stargazer, Fortune Teller, Ghost Hunter
+					if msg["data"].get("event", "") == "card_used":
 						var used_set := str(msg["data"].get("set", ""))
-						if used_set == "Planet":
-							_ach.add("stargazer")
-						elif used_set == "Tarot":
-							_ach.add("fortune_teller")
-						elif used_set == "Spectral":
-							_ach.add("ghost_hunter")
+						if used_set in ["Tarot", "Planet"]:
+							_remember_fool_source(msg["data"])
+						if _vr:
+							if used_set == "Planet":
+								_ach.add("stargazer")
+							elif used_set == "Tarot":
+								_ach.add("fortune_teller")
+							elif used_set == "Spectral":
+								_ach.add("ghost_hunter")
 					if str(msg["data"].get("set", "")) == "Planet":
 						_stars.burst() # a Planet card bought or taken from a pack: stars all over the room
 					elif str(msg["data"].get("set", "")) == "Spectral":
-						_casino.spectral_flicker() # the Spectral Lounge's sign haunts for a moment
+						if _casino != null:
+							_casino.spectral_flicker() # the Spectral Lounge's sign haunts for a moment
 					if msg["data"].get("event", "") == "shop_buy":
 						_fly_purchase(msg["data"]) # the bought card flies from the shop to its place
 						if str(msg["data"].get("set", "")) == "Joker":
@@ -552,7 +579,8 @@ func _send(command: Dictionary) -> void:
 	_cmd_id += 1
 	command["id"] = _cmd_id
 	_peer.put_data((JSON.stringify(command) + "\n").to_utf8_buffer())
-
+	
+## Wrist menu can be opened from the green side button on the Run Info board or the controller menu button.
 
 func _set_connected(on: bool) -> void:
 	if on == _connected:
@@ -659,6 +687,20 @@ func _build_sort_button() -> void:
 	box.add_child(body)
 
 
+## A short elastic press, matching the Run Info page toggle.
+func _bounce_next_round_button() -> void:
+	if _next_round_visual == null or not is_instance_valid(_next_round_visual):
+		return
+	if _next_round_tween != null and _next_round_tween.is_running():
+		_next_round_tween.kill()
+	_next_round_visual.scale = Vector3.ONE
+	_next_round_tween = create_tween()
+	_next_round_tween.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_next_round_tween.tween_property(_next_round_visual, "scale", Vector3(0.78, 0.88, 1.12), 0.075)
+	_next_round_tween.tween_property(_next_round_visual, "scale", Vector3(1.10, 1.08, 0.96), 0.12)
+	_next_round_tween.tween_property(_next_round_visual, "scale", Vector3.ONE, 0.10)
+
+
 ## The card hand rolled onto its side: the fan's left-right axis points up or down. Shown from
 ## about 65 degrees on, hidden again below about 45 (so it doesn't flicker at the edge).
 func _place_sort_button() -> void:
@@ -719,6 +761,8 @@ func _apply_state(state: Dictionary) -> void:
 	if state.is_empty():
 		return
 	var in_run: bool = state.get("in_run", false)
+	if not in_run and _last_fool_card_name != "NONE":
+		_set_last_fool_card("NONE")
 	if in_run and _vr and not state.get("solatro", false):
 		_ach.add("welcome") # (only counts once)
 		if (state.get("jokers", []) as Array).size() >= 7:
@@ -768,9 +812,13 @@ func _apply_state(state: Dictionary) -> void:
 	# the Run Info's blinds on their own board: all through the run, but not on the game's blind
 	# select (that shows them itself, with its Select / Skip buttons)
 	var run_blinds = state.get("run_blinds") if in_run and not _solo_active() else null
-	_run_info.visible = run_blinds is Array and not (run_blinds as Array).is_empty() and (sname != "BLIND_SELECT" or _calibrating)
-	if _run_info.visible:
+	var show_run_panels := in_run and not _solo_active() and (sname != "BLIND_SELECT" or _calibrating)
+	var poker_hands: Array = state.get("poker_hands", [])
+	_run_info.visible = show_run_panels and ((run_blinds is Array and not (run_blinds as Array).is_empty()) or not poker_hands.is_empty())
+	if run_blinds is Array and not (run_blinds as Array).is_empty():
 		_run_info.set_data(run_blinds, int(state.get("round", {}).get("ante", 0)))
+	if show_run_panels:
+		_run_info.set_poker_data(poker_hands)
 	if not _tower_last.is_empty():
 		_score_tower.set_score(_tower_last[0], _tower_last[1])
 		if _casino != null and _casino._boss_room != null and _tower_last[1] > 0.0: # (Violet Vessel's chalice)
@@ -804,7 +852,8 @@ func _apply_state(state: Dictionary) -> void:
 		_slot_solatro = solatro and not tutorial
 		_sell_armed = true # (the label is set anew below)
 	_lever.visible = not solatro or tutorial or _calibrating # (the VR TUTORIAL has a reroll page)
-	_casino.set_mountains_visible(not solatro)
+	if _casino != null:
+		_casino.set_mountains_visible(not solatro)
 	# the main menu: in VR it is the casino table (buzzer, stack, album, ...), not the flat panel
 	var menu = state.get("menu")
 	if menu is Dictionary and _ach != null: # the profile's name (for the "UnderTheVRadar" wall sign)
@@ -1465,16 +1514,34 @@ func _refresh_card_stand(inst: Node3D, uid: int) -> void:
 
 
 ## Where a joker stands: its free spot on the board (a slot anchor only before it has one).
+
 func _joker_target(inst: Node3D) -> Transform3D:
+	# Un joker libre conserve sa transformation.
 	if inst.has_meta("free"):
 		return inst.get_meta("free")
-	var slot: int = inst.get_meta("slot", 1)
-	var anchor := _joker_slots[clampi(slot - 1, 0, JOKER_SLOTS - 1)]
-	var t := anchor.transform
-	if slot > JOKER_SLOTS: # more jokers than anchors (negative jokers): keep lining up
-		t.origin += anchor.transform.basis.x * JOKER_SPACING * 0.5 * (slot - JOKER_SLOTS)
-	return t * Transform3D(Basis(Vector3.UP, float(inst.get_meta("yaw", 0.0))), Vector3.ZERO)
-
+	# Récupération du slot.
+	var slot: int = int(inst.get_meta("slot", 1))
+	var anchor_index: int = clampi(slot - 1, 0, JOKER_SLOTS - 1)
+	# Récupération de l'ancrage.
+	var anchor: Node3D = _joker_slots[anchor_index]
+	var target: Transform3D = anchor.transform
+	# Espacement des jokers supplémentaires.
+	if slot > JOKER_SLOTS:
+		var extra_slots: int = slot - JOKER_SLOTS
+		target.origin += (
+			target.basis.x
+			* JOKER_SPACING
+			* 0.5
+			* extra_slots
+		)
+	# Rotation individuelle du joker.
+	var yaw: float = float(inst.get_meta("yaw", 0.0))
+	if not is_zero_approx(yaw):
+		target = target * Transform3D(
+			Basis(Vector3.UP, yaw),
+			Vector3.ZERO
+		)
+	return target
 
 func _animate_jokers(delta: float) -> void:
 	var k := 1.0 - exp(-6.0 * delta) # glide when jokers are reordered or a slot is moved
@@ -1483,8 +1550,29 @@ func _animate_jokers(delta: float) -> void:
 		_joker_shuffle_t += delta
 		if _joker_shuffle_t > JOKER_SHUFFLE_TIME:
 			_joker_shuffle_t = -1.0
+			shuffling = false
+			# Same value for everyone
+	var eye_position: Vector3 = _eyes()
+	var table_scale: float = _joker_table.global_basis.get_scale().x
 	for inst in _jokers.values():
-		if is_instance_valid(inst) and not inst.has_meta("held") and not inst.has_meta("selling"):
+		if not is_instance_valid(inst):
+			continue
+		# In mixed reality, let only the 3D figure float above its pedestal.
+		# The pedestal stays on the real table; grabbing the joker disables the effect.
+		var model = inst.get_meta("model") if inst.has_meta("model") else null
+		if model is Node3D:
+			var levitating: bool = (_backdrop == Backdrop.PASSTHROUGH
+					and not inst.has_meta("held")
+					and not inst.has_meta("selling")
+					and not inst.get_meta("face_down", false)
+					and not shuffling)
+			if levitating:
+				var phase := float(inst.get_meta("idle_phase", float(int(inst.get_instance_id() % 997)) * 0.037))
+				var lift := 0.009 + (sin(_chip_time * 2.0 + phase) + 1.0) * 0.003
+				model.position.y = PEDESTAL_HEIGHT + lift
+			else:
+				model.position.y = PEDESTAL_HEIGHT
+		if not inst.has_meta("held") and not inst.has_meta("selling"):
 			if shuffling: # face down (The Amber Acorn): up into a whirl, swapped up there, down again
 				var u := clampf(_joker_shuffle_t / JOKER_SHUFFLE_TIME, 0.0, 1.0)
 				var target := _joker_target(inst)
@@ -1497,7 +1585,27 @@ func _animate_jokers(delta: float) -> void:
 				inst.transform = inst.transform.interpolate_with(target, 1.0 - exp(-14.0 * delta))
 				continue
 			inst.set_meta("shuffle_from", inst.position)
-			inst.transform = inst.transform.interpolate_with(_joker_target(inst), k)
+			var idle_target: Transform3D = _joker_target(inst)
+			# Tiny living motion: each joker has its own phase.
+			if not inst.has_meta("idle_phase"):
+				inst.set_meta(
+					"idle_phase",
+					float(int(inst.get_instance_id() % 997)) * 0.037
+					)
+			var idle_phase: float = float(inst.get_meta("idle_phase"))
+			var idle_wave := sin(_chip_time * 2.1 + idle_phase)
+			idle_target.origin.y += idle_wave * 0.0025
+			idle_target.basis = idle_target.basis * Basis(Vector3.UP, deg_to_rad(idle_wave * 1.25))
+			inst.transform = inst.transform.interpolate_with(idle_target, k)
+			# A quick cushioned landing after release.
+			if inst.has_meta("land_bounce"):
+				var land_left: float = maxf(float(inst.get_meta("land_bounce")) - delta, 0.0)
+				if land_left <= 0.0:
+					inst.remove_meta("land_bounce")
+				else:
+					var land_elapsed := 0.24 - land_left
+					inst.position.y += sin(land_elapsed * 2.0 * PI / 0.24) * exp(-land_elapsed * 8.0) * 0.012
+					inst.set_meta("land_bounce", land_left)
 			var bump: float = inst.get_meta("bump", 0.0) # it just scored: a little jump
 			if bump > 0.0:
 				bump = maxf(bump - delta * 4.0, 0.0)
@@ -1505,18 +1613,34 @@ func _animate_jokers(delta: float) -> void:
 				inst.scale = Vector3.ONE * (1.0 + 0.3 * sin(bump * PI))
 				inst.position.y += sin(bump * PI) * 0.02
 		if is_instance_valid(inst):
-			var sticker := inst.get_node_or_null("PriceSticker") as Node3D
-			if sticker != null: # only lifted jokers show their underside
-				sticker.visible = inst.has_meta("held") and int(sticker.get_meta("price", 0)) > 0
-			var tag := inst.get_node("ValueTag") as Label3D
-			tag.visible = tag.text != "" and not inst.has_meta("held") # lifted: the price sticker speaks
-			if tag.visible: # on the pedestal's edge, on the side that faces you
-				var to: Vector3 = _eyes() - inst.global_position
-				to.y = 0.0
-				to = to.normalized() if to.length() > 0.01 else Vector3.BACK
-				var s := _joker_table.global_basis.get_scale().x # the board may be scaled in calibration
-				tag.global_position = inst.global_position + to * 0.044 * s + inst.global_basis.y * 0.011
-				tag.scale = Vector3.ONE * s
+			# stickers in cache.
+			var sticker = inst.get_meta("_cached_sticker", null)
+			if not is_instance_valid(sticker):
+				sticker = inst.get_node_or_null("PriceSticker")
+				if sticker != null:
+					inst.set_meta("_cached_sticker", sticker)
+			if sticker is Node3D:
+				sticker.visible = (
+					inst.has_meta("held")
+					and int(sticker.get_meta("price", 0)) > 0
+				)
+			var tag = inst.get_meta("_cached_value_tag", null)
+			if not is_instance_valid(tag):
+				tag = inst.get_node_or_null("ValueTag")
+				if tag != null:
+					inst.set_meta("_cached_value_tag", tag)
+			if tag is Label3D:
+				tag.visible = tag.text != "" and not inst.has_meta("held")
+				if tag.visible:
+					var to: Vector3 = eye_position - inst.global_position
+					to.y = 0.0
+					to = to.normalized() if to.length() > 0.01 else Vector3.BACK
+					tag.global_position = (
+						inst.global_position
+						+ to * 0.044 * table_scale
+						+ inst.global_basis.y * 0.011
+					)
+					tag.scale = Vector3.ONE * table_scale
 
 
 # ---------------------------------------------------------------- picking up jokers
@@ -1525,7 +1649,75 @@ func _animate_jokers(delta: float) -> void:
 # joker place of the board – and the game moves it to that slot too, so the order on the table is
 # always the order of the jokers in the game (which matters for Blueprint, Brainstorm, ...).
 
-const JOKER_GRAB_RADIUS := 0.09
+const JOKER_GRAB_RADIUS := 0.12
+const JOKER_AIM_GRAB_RADIUS := 0.10 # forgiving distance from the aiming ray to a joker
+const JOKER_AIM_GRAB_LENGTH := 24.0 # remote reach; slightly longer than the visual ray
+const JOKER_AIM_LENGTH := 20.0 # portée du pointage des jokers, en mètres
+
+#A full fist with the pointing hand can pick up a joker from the far end of the table.
+func _aimed_joker_uid() -> int:
+	if not _vr or _calibrating or _held_joker >= 0:
+		return -1
+	if _joker_table == null or not _joker_table.is_visible_in_tree() or _ray == null:
+		return -1
+	var ray_origin := _ray.global_position
+	var ray_direction := -_ray.global_basis.z.normalized()
+	var best_uid := -1
+	var best_along := JOKER_AIM_GRAB_LENGTH + 1.0
+	for uid in _jokers:
+		var inst = _jokers[uid]
+		if not is_instance_valid(inst) or not inst.is_visible_in_tree():
+			continue
+		var centre: Vector3 = inst.global_position + inst.global_basis.y * 0.05
+		var to_centre := centre - ray_origin
+		var along := to_centre.dot(ray_direction)
+		if along <= 0.0 or along > JOKER_AIM_GRAB_LENGTH or along >= best_along:
+			continue
+		var closest_point := ray_origin + ray_direction * along
+		if closest_point.distance_to(centre) <= JOKER_AIM_GRAB_RADIUS:
+			best_uid = int(uid)
+			best_along = along
+	return best_uid
+
+
+func _has_aimed_joker() -> bool:
+	return _aimed_joker_uid() >= 0
+
+
+func _try_grab_aimed_joker(hand: XRController3D) -> bool:
+	if hand != _point:
+		return false
+	var uid := _aimed_joker_uid()
+	if uid < 0:
+		return false
+	if not _begin_grab_joker(uid, hand):
+		return false
+	var offset := _held_offset
+	offset.origin = REMOTE_JOKER_HOLD_OFFSET
+	_held_offset = offset
+	_held_joker_remote = true
+	return true
+
+
+
+func _begin_grab_joker(uid: int, hand: XRController3D) -> bool:
+	_held_joker_remote = false
+	var inst: Node3D = _jokers.get(uid)
+	if inst == null or not is_instance_valid(inst):
+		return false
+	_held_joker = uid
+	_held_hand = hand
+	_held_offset = hand.global_transform.affine_inverse() * inst.global_transform
+	inst.set_meta("held", true)
+	# A soft pickup.
+	var pickup_scale: Vector3 = inst.scale
+	inst.scale = pickup_scale * 1.12
+	var pickup_tween := create_tween()
+	pickup_tween.tween_property(inst, "scale", pickup_scale, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	if inst.get_meta("pinned", false):
+		inst.set_meta("pinned_spot", inst.get_meta("free", inst.transform))
+	_buzz_hand(hand, 0.3, 0.035)
+	return true
 
 
 func _try_grab_joker(hand: XRController3D) -> bool:
@@ -1544,14 +1736,7 @@ func _try_grab_joker(hand: XRController3D) -> bool:
 			best_dist = dist
 	if best < 0:
 		return false
-	var inst: Node3D = _jokers[best]
-	_held_joker = best
-	_held_hand = hand
-	_held_offset = hand.global_transform.affine_inverse() * inst.global_transform
-	inst.set_meta("held", true)
-	if inst.get_meta("pinned", false): # it may be lifted (to look at it, or sell it) but goes back to its place
-		inst.set_meta("pinned_spot", inst.get_meta("free", inst.transform))
-	return true
+	return _begin_grab_joker(best, hand)
 
 
 func _update_held_joker() -> void:
@@ -1561,7 +1746,22 @@ func _update_held_joker() -> void:
 	if inst == null or not is_instance_valid(inst): # sold or destroyed while in the hand
 		_held_joker = -1
 		return
-	inst.global_transform = _held_hand.global_transform * _held_offset
+	var target_xf: Transform3D = _held_hand.global_transform * _held_offset
+	if _held_joker_remote:
+		# Pull the joker towards the hand, but follow its full orientation as the wrist rolls,
+		# pitches or tilts.
+		var delta := get_process_delta_time()
+		var step := REMOTE_JOKER_PULL_SPEED * delta
+		var next_position: Vector3 = inst.global_position.move_toward(target_xf.origin, step)
+		var current_basis: Basis = inst.global_basis.orthonormalized()
+		var target_basis := target_xf.basis.orthonormalized()
+		var turn_weight := 1.0 - exp(-14.0 * delta)
+		var next_basis := Basis(current_basis.get_rotation_quaternion().slerp(
+				target_basis.get_rotation_quaternion(), turn_weight))
+		inst.global_transform = Transform3D(next_basis.scaled(target_xf.basis.get_scale()), next_position)
+	else:
+		inst.global_transform = target_xf
+
 	# held low over the board, it bumps the other pedestals out of its way, like toys on a table
 	var local: Vector3 = _joker_table.global_transform.affine_inverse() * inst.global_position
 	if local.y < JOKER_PUSH_HEIGHT:
@@ -1876,6 +2076,7 @@ func _drop_joker() -> void:
 	if inst == null or not is_instance_valid(inst):
 		return
 	inst.remove_meta("held")
+	inst.set_meta("land_bounce", 0.24)
 	if _sell_dropped_joker(inst, _held_joker_uid_last):
 		return # let go above the coin slot: sold
 	# straight down onto the board where it was let go, upright, keeping its turn
@@ -1968,6 +2169,8 @@ func _make_pedestal() -> Node3D:
 	tag.top_level = true # placed in world space, not turned with the joker
 	tag.visible = false
 	holder.add_child(tag)
+	# say no to_animate_jokers() ref
+	holder.set_meta("_value_tag", tag)
 	return holder
 
 
@@ -2064,7 +2267,7 @@ func _set_face_down(inst: Node3D, down: bool, state: Dictionary) -> void:
 ## when you pick the joker up and turn it over (it is shown only while held).
 ## The stickers a joker wears (Eternal, Rental, Perishable, stake, mods) as small badges on the
 ## front-left of its pedestal, the way the card would show them. Rebuilt only when they change.
-const BADGE_SIZE := 0.025 # (the sticker itself, cut out of its card-sized cell: well readable)
+const BADGE_SIZE := 0.035 # (the sticker itself, cut out of its card-sized cell: well readable)
 func _set_sticker_badges(inst: Node3D, stickers: Array) -> void:
 	var key := JSON.stringify(stickers)
 	if inst.get_meta("badge_key", "") == key:
@@ -2214,6 +2417,7 @@ func _set_price_sticker(inst: Node3D, price: int) -> void:
 		GameFont.apply_to(sticker)
 	(sticker.get_node("Price") as Label3D).text = "$%d" % price
 	sticker.set_meta("price", price)
+	inst.set_meta("_price_sticker", sticker)
 
 
 ## The joker's current value on its pedestal, coloured like the game: Mult red, Chips blue, $ gold.
@@ -2408,6 +2612,13 @@ func _hand_over_deck(hand: XRController3D) -> bool:
 func _ray_target() -> Dictionary:
 	# things that are hidden (the shop counter while a pack is open ...) keep their collision bodies:
 	# the beam goes through them
+	if _held_joker >= 0:
+		_pointer_valid = false
+		_beam.visible = false
+		_reticle.visible = false
+		return {}
+
+	_beam.visible = true
 	_ray.clear_exceptions()
 	for i in 8:
 		var hidden := _ray.get_collider() as Node3D if _ray.is_colliding() else null
@@ -2442,9 +2653,30 @@ func _target_info(body) -> Dictionary:
 	return {}
 
 
+## The pointer dot gives a soft pop on target changes and breathes while aiming at something interactive.
+func _animate_pointer_feedback(delta: float) -> void:
+	if _reticle == null or not is_instance_valid(_reticle):
+		return
+	_reticle_juice = maxf(_reticle_juice - delta * 5.0, 0.0)
+	var base := 1.0
+	if _drag_id >= 0 and _drag_armed:
+		base = 1.8
+	elif _hover_id >= 0:
+		base = 1.16
+	var breathe: float = 1.0 + sin(_chip_time * 8.0) * (0.045 if _hover_id >= 0 else 0.018)
+	var pop: float = 1.0 + _reticle_juice * 0.28
+	_reticle.scale = Vector3.ONE * base * breathe * pop
+	var mat := _reticle.material_override as StandardMaterial3D
+	if mat != null:
+		var target_colour: Color = Color(1.0, 0.72, 0.32) if _hover_id >= 0 else Color(0.78, 0.94, 1.0)
+		mat.albedo_color = mat.albedo_color.lerp(target_colour, 1.0 - exp(-14.0 * delta))
+		mat.emission = mat.albedo_color
+
+
 func _update_pointer(target: Dictionary, delta: float) -> void:
 	var id: int = target.get("id", -1)
 	if id != _hover_id:
+		_reticle_juice = 1.0
 		if _hover_sent:
 			_send_unhover(_hover_id)
 		_hover_id = id
@@ -2507,8 +2739,13 @@ func _press_target(target: Dictionary) -> void:
 		if _pack != null and is_instance_valid(_pack):
 			_pack.rip() # the shortcut: trigger on the waiting booster pack
 	elif target.get("kind", "") == "nextround":
+		_bounce_next_round_button()
 		_send({"cmd": "next_round"}) # the red button above the reroll machine
 		_buzz(0.4, 0.05)
+	elif target.get("kind", "") == "board_toggle":
+		if _run_info != null and _run_info.visible:
+			_run_info.toggle_page()
+			_buzz(0.22, 0.035)
 	elif target.get("kind", "") == "sort":
 		if _sort_button != null and _sort_button.visible:
 			_gesture = "turn"
@@ -2517,6 +2754,11 @@ func _press_target(target: Dictionary) -> void:
 	elif target.get("kind", "") == "wrist":
 		if _wrist != null and _wrist.visible: # (a closed menu never reacts)
 			_wrist.press(id) # a button of the menu above the card hand
+	elif target.get("kind", "") == "wrist_menu_toggle":
+		if _run_info != null and is_instance_valid(_run_info):
+			_run_info.bounce_wrist_menu_toggle()
+		_toggle_wrist_menu()
+		_buzz(0.35, 0.05)
 	elif target.get("kind", "") == "slider":
 		_slider_body = target.get("body") # a slider track (volume ...): follows the beam while the trigger is held
 		_slider_id = id
@@ -2944,9 +3186,202 @@ func _popup_anchor_for(owner_id: int):
 	return card.get_node("TipAnchor")
 
 
+## Return the OpenXR hand tracker belonging to one of our two XR controllers.
+func _hand_tracker_for_controller(controller: XRController3D) -> XRHandTracker:
+	var path := ""
+	if controller == _left:
+		path = "/user/hand_tracker/left"
+	elif controller == _right:
+		path = "/user/hand_tracker/right"
+	if path.is_empty():
+		return null
+	return XRServer.get_tracker(path) as XRHandTracker
+
+
+func _is_hand_tracking(controller: XRController3D) -> bool:
+	var tracker := _hand_tracker_for_controller(controller)
+	return tracker != null and tracker.has_tracking_data
+
+
+## Original three-finger grab gesture used by the mod for cards and nearby objects.
+## For differienciation between grab a card and grab a joker.
+func _hand_grab_curl_ratios(tracker: XRHandTracker) -> Array:
+	var fingers := [
+		[11, 12, 13, 14], # middle
+		[16, 17, 18, 19], # ring
+		[21, 22, 23, 24]  # little
+	]
+	var ratios: Array = []
+	for joints in fingers:
+		var points: Array[Vector3] = []
+		for joint_id in joints:
+			var flags := tracker.get_hand_joint_flags(joint_id)
+			if (flags & XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID) == 0:
+				return []
+			points.append(tracker.get_hand_joint_transform(joint_id).origin)
+		var length := 0.0
+		for segment in 3:
+			length += points[segment].distance_to(points[segment + 1])
+		if length < 0.001:
+			return []
+		ratios.append(points[0].distance_to(points[3]) / length)
+	return ratios
+
+
+## Separate full-fist detector used only for remote Joker pickup.
+func _hand_full_fist_curl_ratios(tracker: XRHandTracker) -> Array:
+	var fingers := [
+		[2, 3, 4, 5],             # thumb
+		[6, 7, 8, 9, 10],          # index
+		[11, 12, 13, 14, 15],      # middle
+		[16, 17, 18, 19, 20],      # ring
+		[21, 22, 23, 24, 25]       # little
+	]
+	var ratios: Array = []
+	for joints in fingers:
+		var points: Array[Vector3] = []
+		for joint_id in joints:
+			var flags := tracker.get_hand_joint_flags(joint_id)
+			if (flags & XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID) == 0:
+				return []
+			points.append(tracker.get_hand_joint_transform(joint_id).origin)
+		var length := 0.0
+		for segment in range(points.size() - 1):
+			length += points[segment].distance_to(points[segment + 1])
+		if length < 0.001:
+			return []
+		ratios.append(points[0].distance_to(points[points.size() - 1]) / length)
+	return ratios
+
+func _is_full_fist(ratios: Array) -> bool:
+	if ratios.size() != 5:
+		return false
+	if float(ratios[0]) > HAND_GRAB_THUMB_CURL_THRESHOLD:
+		return false
+	for i in range(1, ratios.size()):
+		if float(ratios[i]) > HAND_GRAB_CURL_THRESHOLD:
+			return false
+	return true
+
+
+
+func _update_hand_tracking_grips(delta: float) -> void:
+	_update_calibration_exit_pinch()
+	for controller in [_left, _right]:
+		var controller_id: int = controller.get_instance_id()
+		var tracker := _hand_tracker_for_controller(controller)
+		if tracker == null or not tracker.has_tracking_data:
+			# If tracking disappears while a custom grab is held, release it cleanly.
+			if bool(_hand_grip_states.get(controller_id, false)):
+				_hand_grip_states[controller_id] = false
+				_hand_grip_candidate_time[controller_id] = 0.0
+				_hand_grip_dispatching = true
+				_on_button_released("grip_click", controller)
+				_hand_grip_dispatching = false
+			_hand_fist_candidate_time[controller_id] = 0.0
+			_hand_fist_states[controller_id] = false
+			continue
+
+		# The full-fist gesture is exclusively for the active pointing hand and only
+		# when its ray is actually over a Joker. Switch Hand changes _point automatically.
+		var fist_ratios := _hand_full_fist_curl_ratios(tracker)
+		var full_fist := _is_full_fist(fist_ratios)
+		var remote_fist_active := bool(_hand_fist_states.get(controller_id, false))
+		var full_fist_aiming: bool = (controller == _point) and full_fist and _has_aimed_joker()
+		if controller == _point:
+			if remote_fist_active:
+				# Keep the normal grip suppressed until the opening of the fist.
+				if not full_fist:
+					_hand_fist_states[controller_id] = false
+					_hand_fist_candidate_time[controller_id] = 0.0
+					remote_fist_active = false
+			elif full_fist_aiming:
+				var fist_time := float(_hand_fist_candidate_time.get(controller_id, 0.0)) + delta
+				_hand_fist_candidate_time[controller_id] = fist_time
+				if fist_time >= HAND_GRAB_HOLD_TIME:
+					remote_fist_active = _try_grab_aimed_joker(controller)
+					_hand_fist_states[controller_id] = remote_fist_active
+			else:
+				_hand_fist_candidate_time[controller_id] = 0.0
+
+		# While the pointing hand is making a full fist over a Joker, don't also
+		# send the ordinary grip event (which is reserved for the normal nearby grab).
+		if full_fist_aiming or remote_fist_active:
+			if bool(_hand_grip_states.get(controller_id, false)):
+				_hand_grip_states[controller_id] = false
+				_hand_grip_candidate_time[controller_id] = 0.0
+				_hand_grip_dispatching = true
+				_on_button_released("grip_click", controller)
+				_hand_grip_dispatching = false
+			continue
+
+		# Normal three-finger grip remains exactly as before, preserving card grabbing.
+		var ratios := _hand_grab_curl_ratios(tracker)
+		if ratios.size() != 3:
+			continue
+		var is_grabbed := bool(_hand_grip_states.get(controller_id, false))
+		var all_curled := true
+		var any_open := false
+		for ratio in ratios:
+			if float(ratio) > HAND_GRAB_CURL_THRESHOLD:
+				all_curled = false
+			if float(ratio) > HAND_GRAB_RELEASE_THRESHOLD:
+				any_open = true
+
+		if is_grabbed:
+			if any_open:
+				_hand_grip_states[controller_id] = false
+				_hand_grip_candidate_time[controller_id] = 0.0
+				_hand_grip_dispatching = true
+				_on_button_released("grip_click", controller)
+				_hand_grip_dispatching = false
+		else:
+			if all_curled:
+				var held_time := float(_hand_grip_candidate_time.get(controller_id, 0.0)) + delta
+				_hand_grip_candidate_time[controller_id] = held_time
+				if held_time >= HAND_GRAB_HOLD_TIME:
+					_hand_grip_states[controller_id] = true
+					_hand_grip_candidate_time[controller_id] = 0.0
+					_hand_grip_dispatching = true
+					_on_button("grip_click", controller)
+					_hand_grip_dispatching = false
+			else:
+				_hand_grip_candidate_time[controller_id] = 0.0
+
+
+## In Adjust VR Layout, a left-hand thumb/index pinch does the same as the A button:
+func _update_calibration_exit_pinch() -> void:
+	if not _calibrating:
+		_calib_left_pinch_latched = false
+		return
+	var tracker := _hand_tracker_for_controller(_left)
+	if tracker == null or not tracker.has_tracking_data:
+		_calib_left_pinch_latched = false
+		return
+	var thumb_flags := tracker.get_hand_joint_flags(5) # thumb tip
+	var index_flags := tracker.get_hand_joint_flags(10) # index tip
+	var valid := XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID
+	if (thumb_flags & valid) == 0 or (index_flags & valid) == 0:
+		_calib_left_pinch_latched = false
+		return
+	var thumb_tip := tracker.get_hand_joint_transform(5).origin
+	var index_tip := tracker.get_hand_joint_transform(10).origin
+	var pinch_distance := thumb_tip.distance_to(index_tip)
+	if _calib_left_pinch_latched:
+		if pinch_distance > 0.045:
+			_calib_left_pinch_latched = false
+	elif pinch_distance < 0.025:
+		_calib_left_pinch_latched = true
+		_set_calibrating(false)
+
+
 ## Both controllers report here; what a button does depends on the controller's role:
 ## the pointing hand (beam, clicks, gestures) or the card hand (holds the fan).
 func _on_button(button_name: String, controller: XRController3D) -> void:
+	# OpenXR's default hand-grip threshold is too permissive for this game's separate
+	# pinch-to-select gesture. While a hand tracker is active, use our own curl threshold.
+	if button_name == "grip_click" and not _hand_grip_dispatching and _is_hand_tracking(controller):
+		return
 	if button_name == "trigger_click" and _measure_step >= 0 and controller == _point:
 		_measure_point() # measuring the real table
 		return
@@ -2968,6 +3403,8 @@ func _on_button(button_name: String, controller: XRController3D) -> void:
 
 
 func _on_button_released(button_name: String, controller: XRController3D) -> void:
+	if button_name == "grip_click" and not _hand_grip_dispatching and _is_hand_tracking(controller):
+		return
 	if button_name == "grip_click" and _calib_grabbed != "" and controller == _calib_hand:
 		_calib_grabbed = ""
 		return
@@ -3135,8 +3572,9 @@ func _rebuild_hand(items: Array) -> void:
 		# relative to the fan anchor on the card hand (a card still flying in from the deck goes there)
 		var home := Transform3D(fan_plane * Basis(Vector3.BACK, -angle), fan_plane * (on_arc + depth))
 		body.set_meta("home", home)
-		if not body.has_meta("fly_t"):
+		if not body.has_meta("fly_t") and not body.has_meta("fan_initialized"):
 			body.transform = home
+			body.set_meta("fan_initialized", true)
 
 	for id in _hand_cards.keys():
 		if not alive.has(id):
@@ -3148,6 +3586,49 @@ func _rebuild_hand(items: Array) -> void:
 			_hand_cards.erase(id)
 	if _hand_last.size() > 60:
 		_hand_last.clear()
+
+
+## Smoothly settles cards into their fan positions. Hovered / selected cards lift and breathe a little.
+
+func _animate_hand_fan(delta: float) -> void:
+	if _fan_anchor == null:
+		return
+	# All cards animate in the same time
+	fan_phase += delta * 2.0
+	var follow: float = 1.0 - exp(-20.0 * delta)
+	# all animations follow the same rythm
+	var float_y: float = sin(fan_phase) * 0.005
+	for id in _hand_cards.keys():
+		var body := _hand_cards[id] as StaticBody3D
+		if body == null or not is_instance_valid(body):
+			continue
+		if body.has_meta("fly_t") or _released.has(id) or (_grab_active and _grabbed.has(id)):
+			continue
+		if not body.has_meta("home"):
+			continue
+		var target_xf: Transform3D = body.get_meta("home")
+		target_xf.origin.y += float_y
+		var selected: bool = bool(_hand_item_by_id.get(id, {}).get("hl", false))
+		var hovered: bool = _hover_id == int(id) and _hover_kind == "card" and _hover_area == "hand"
+		if hovered:
+			target_xf.origin.y += 0.003 + sin(_chip_time * 10.0) * 0.0005
+		else:
+			target_xf.origin.z += sin(_chip_time * 1.8) * 0.0012
+		if not body.has_meta("fan_initialized"):
+			body.transform = target_xf
+			body.scale = Vector3.ONE
+			body.set_meta("fan_initialized", true)
+		else:
+			body.transform = body.transform.interpolate_with(target_xf, follow)
+		var wanted_scale: float = 1.0
+		if selected:                                         #Too hard to play with that with
+			wanted_scale = 1.0                               #more than 1.00...
+		if hovered:
+			wanted_scale = 1.0
+		if int(id) == _drag_id and _drag_armed:
+			wanted_scale = 1.15
+
+		body.scale = body.scale.lerp(Vector3.ONE * wanted_scale, follow)
 
 
 func _make_hand_card(id: int) -> StaticBody3D:
@@ -3530,6 +4011,7 @@ func _set_calibrating(on: bool) -> void:
 	if on == _calibrating:
 		return
 	_calibrating = on
+	_calib_left_pinch_latched = false
 	_calib_grabbed = ""
 	_drop_joker() # a joker still in the hand goes back onto the board first
 	for item in _calib_items.values():
@@ -3770,7 +4252,60 @@ func _save_layout() -> void:
 		push_warning("Layout konnte nicht gespeichert werden (Fehler %d)" % err)
 
 
+# These are the creator's factory layouts, embedded in the script so they are
+# always packaged in exported APKs (no extra resource or export filter required).
+const BUILTIN_LAYOUT_DATA := """
+[layout]
+
+Run-Panel=Transform3D(0.69002277, 0, -0.29388112, 0, 0.75, 0, 0.2938813, 0, 0.69002223, 0.756248, 0.091673255, 0.14678478)
+Spieltafel=Transform3D(0.9978613, 0.0100965435, 0.064543545, -0.011358409, 0.99974823, 0.01921586, -0.06433363, -0.01990798, 0.9977274, 0.031851932, -0.0028522015, 0.45370486)
+Blind-Chip=Transform3D(0.7995437, 0, 0.0269536, 0, 0.8, 0, -0.02695366, 0, 0.7995437, 0.05283326, -0.2083267, 0.65076846)
+Score-Turm=Transform3D(0.5288006, -0.018877897, -0.3504841, 0.004608181, 0.6340854, -0.027200704, 0.35096186, 0.020118048, 0.52843785, 0.3748685, -0.392478, 0.4400506)
+Run-Info=Transform3D(1.8739933, -0.018193688, 0.10263567, 0.020096483, 1.8764687, -0.03430484, -0.102280155, 0.035350963, 1.8737674, 0.040971458, 0.12758172, 0.13990021)
+Joker-Tafel=Transform3D(0.99943227, 0, 0.033692528, 0, 1, 0, -0.033692528, 0, 0.99943227, 0.04845473, -0.4083267, 0.52084696)
+Kartenstapel=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.23571116, 0.012, 0.13299601)
+Geldstapel=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2, 0.012, 0.14)
+"Münzschlitz"=Transform3D(0.9981551, 0, 0.06071538, 0, 1, 0, -0.06071538, 0, 0.9981551, -0.32982203, 0.012, 0.11653414)
+Kartentasche=Transform3D(0.99997354, 0, -0.0072730724, 0, 1, 0, 0.0072730724, 0, 0.99997354, 0.054790005, 0.012, 0.12379116)
+"Play Stand"=Transform3D(1.3768765, 0, 0.10252279, 0, 1.3806882, 0, -0.10252288, 0, 1.3768767, 0.066161394, -0.39632666, 0.28110301)
+Reroll-Automat=Transform3D(0.51647365, 0, -0.6289142, 0, 0.8138046, 0, 0.6289142, 0, 0.5164737, 0.44808936, -0.39632666, 0.63518083)
+Ladentheke=Transform3D(0.7987032, 0, 0.04551202, 0, 0.7999989, 0, -0.045512, 0, 0.7987031, 0.056652874, -0.39632666, 0.26426482)
+"Kartenfächer"=Transform3D(0.7518517, 0.6506594, -0.10658962, -0.45208967, 0.39107144, -0.801672, -0.47993127, 0.6509265, 0.5881841, 0.05717525, 0.08286315, 0.020968147)
+"Gegriffene Karten"=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.05)
+Buzzer-Menu=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.72, -0.28, 0.34)
+Poker-Info=Transform3D(0.73927057, -0.011012537, -0.76442707, 0.027957575, 1.0630484, 0.01172295, 0.7639948, -0.028244745, 0.7392598, 0.77557856, 0.08864999, 0.26555985)
+
+[layout_standing]
+
+Run-Panel=Transform3D(0.67973083, 0, -0.3169637, 0, 0.75, 0, 0.3169637, 0, 0.67973083, 0.72, 0, 0.2)
+Spieltafel=Transform3D(1, 0, 0, 0, 0.9848077, 0.17364818, 0, -0.17364818, 0.9848077, 0, 0, 0.3)
+Blind-Chip=Transform3D(0.7782036, 0.019906752, 0.18439908, 0.06860443, 0.70807004, -0.36596492, -0.1723158, 0.37180725, 0.6870711, -0.0136050135, 0.3565402, 0.7025355)
+Score-Turm=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.42, -0.488, 0.35)
+Run-Info=Transform3D(1.2781605, -0.025694158, -1.1243484, -0.004483712, 1.7019277, -0.0439906, 1.1246331, 0.03598737, 1.2776617, 0.6784332, 0.03307557, 0.04193449)
+Joker-Tafel=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0.55)
+Kartenstapel=Transform3D(0.99730945, 0, 0.07330636, 0, 1, 0, -0.07330636, 0, 0.99730945, 0.26132965, 0.012, 0.14278829)
+Geldstapel=Transform3D(0.99954, 0, -0.030328648, 0, 1, 0, 0.030328648, 0, 0.99954, 0.04362312, 0.012, 0.12697756)
+"Münzschlitz"=Transform3D(0.98390675, 0, 0.17868279, 0, 1, 0, -0.17868279, 0, 0.98390675, -0.18670584, 0.012, 0.1555888)
+Kartentasche=Transform3D(0.77529943, 0, -0.6315938, 0, 1, 0, 0.6315938, 0, 0.77529943, 0.42542526, 0.012, -0.20511308)
+"Play Stand"=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.488, 0.3)
+Reroll-Automat=Transform3D(1.1258329, 0, -0.65, 0, 1.3, 0, 0.65, 0, 1.1258329, 0.52, -0.488, 0.62)
+Ladentheke=Transform3D(0.5223624, -0.004651256, 0.6059018, 0.005299714, 0.7999813, 0.0015720733, -0.6058964, 0.0029874584, 0.5223808, -0.4567129, -0.39062154, 0.7640979)
+"Kartenfächer"=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.05)
+"Gegriffene Karten"=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.05)
+"""
+
 func _load_layout() -> void:
+	# Load the developer-provided layout first. These transforms become the actual
+	# factory defaults (including the Y/reset action) on every fresh installation.
+	# Personal user:// calibration, when present, remains an optional per-headset override.
+	var defaults_cfg := ConfigFile.new()
+	if defaults_cfg.parse(BUILTIN_LAYOUT_DATA) == OK:
+		var defaults_section := "layout_standing" if _standing else "layout"
+		for label in _calib_items:
+			if defaults_cfg.has_section_key(defaults_section, label):
+				var default_t = defaults_cfg.get_value(defaults_section, label)
+				if default_t is Transform3D:
+					_calib_defaults[label] = default_t
 	for label in _calib_items:
 		_calib_items[label].transform = _default_transform(label)
 	var cfg := ConfigFile.new()
@@ -3813,8 +4348,9 @@ func _load_settings() -> void:
 			_wheel_mode = "Real"
 		_standing = cfg.get_value("settings", "standing", false)
 		_perf = cfg.get_value("settings", "performance", true)
-	_casino.ambience.set_active(_backdrop == Backdrop.ROOM and _ambience_on)
-	_casino.set_calm(_calm)
+	if _casino != null:
+		_casino.ambience.set_active(_backdrop == Backdrop.ROOM and _ambience_on)
+		_casino.set_calm(_calm)
 	_apply_perf()
 	for g in _gloves:
 		g.visible = _hands_on
@@ -3833,7 +4369,8 @@ func _floor_key() -> String:
 func _load_floor() -> void:
 	var cfg := ConfigFile.new()
 	_floor_cm = float(cfg.get_value("settings", _floor_key(), 0.0)) if cfg.load(LAYOUT_FILE) == OK else 0.0
-	_casino.set_floor(_floor_cm / 100.0)
+	if _casino != null:
+		_casino.set_floor(_floor_cm / 100.0)
 
 
 func _set_floor(cm: float) -> void:
@@ -3848,7 +4385,8 @@ func _set_floor(cm: float) -> void:
 		if _ach.reward("going_up") and not is_equal_approx(before, _floor_cm) and now - _floor_ding_at > 0.6:
 			_floor_ding_at = now # (a slider drag dings once, not at every step)
 			_play_ding()
-	_casino.set_floor(_floor_cm / 100.0)
+	if _casino != null:
+		_casino.set_floor(_floor_cm / 100.0)
 	var cfg := ConfigFile.new()
 	cfg.load(LAYOUT_FILE)
 	cfg.set_value("settings", _floor_key(), _floor_cm)
@@ -3955,20 +4493,22 @@ func _show_plaque(id: String) -> void:
 func _apply_rewards() -> void:
 	if _ach == null:
 		return
-	_casino.set_vip(_ach.reward("welcome"))
+	if _casino != null:
+		_casino.set_vip(_ach.reward("welcome"))
 	# table felts (only one of them is on at a time, see Achievements group "felt")
-	if _ach.reward("neat_freak"):
-		_casino.set_felt(Color(0.07, 0.17, 0.5)) # royal blue
-	elif _ach.reward("high_roller"):
-		_casino.set_felt(Color(0.32, 0.02, 0.045)) # royal red
-	elif _ach.reward("nope_x5"):
-		_casino.set_felt(Color(0.035, 0.035, 0.045)) # midnight black
-	elif _ach.reward("giga_dweeb"):
-		_casino.set_felt(Color(0.92, 0.42, 0.2), Color(0.04, 0.04, 0.06)) # TechDweeb's orange and black stripes
-	elif _ach.reward("collector"):
-		_casino.set_felt(_ach.metal("collector").darkened(0.47)) # the chosen colour (darker than the gold line on it)
-	else:
-		_casino.set_felt(CasinoRoom.FELT)
+	if _casino != null:
+		if _ach.reward("neat_freak"):
+			_casino.set_felt(Color(0.07, 0.17, 0.5)) # royal blue
+		elif _ach.reward("high_roller"):
+			_casino.set_felt(Color(0.32, 0.02, 0.045)) # royal red
+		elif _ach.reward("nope_x5"):
+			_casino.set_felt(Color(0.035, 0.035, 0.045)) # midnight black
+		elif _ach.reward("giga_dweeb"):
+			_casino.set_felt(Color(0.92, 0.42, 0.2), Color(0.04, 0.04, 0.06)) # TechDweeb's orange and black stripes
+		elif _ach.reward("collector"):
+			_casino.set_felt(_ach.metal("collector").darkened(0.47)) # the chosen colour (darker than the gold line on it)
+		else:
+			_casino.set_felt(CasinoRoom.FELT)
 	var glove_style := "gold" if _ach.reward("pack_rat") else ("split" if _ach.reward("ambidextrous") else ("neon" if _ach.reward("hand_model") else ("glitch" if _ach.reward("overflow") else "white")))
 	for g in _gloves:
 		if is_instance_valid(g):
@@ -3984,8 +4524,9 @@ func _apply_rewards() -> void:
 	if _lever != null:
 		_lever.set_metal(_ach.metal("one_armed"))
 		_lever.rainbow = _ach.reward("lever_frenzy")
-	_casino.set_summit_flag(_ach.reward("mountain"))
-	_casino.set_naneinf_club(_ach.reward("overflow"))
+	if _casino != null:
+		_casino.set_summit_flag(_ach.reward("mountain"))
+		_casino.set_naneinf_club(_ach.reward("overflow"))
 	_planets.set_trails(_ach.reward("planet_hopper"))
 	if _collection != null:
 		_collection.set_golden(_ach.reward("curator"), _ach.metal("curator"))
@@ -3993,11 +4534,13 @@ func _apply_rewards() -> void:
 		_solatro.set_golden_bowl(_ach.reward("token_hoarder") and _ach.metal("token_hoarder").a > 0.0, _ach.metal("token_hoarder"))
 	if _counter != null:
 		_counter.sale = _ach.reward("bargain")
-	_casino.set_reward_signs(_ach.reward("endless"))
+	if _casino != null:
+		_casino.set_reward_signs(_ach.reward("endless"))
 	if _main_menu != null:
 		_main_menu.set_safe_travels(_ach.reward("safe_travels"))
-	_casino.set_star_ceiling(_ach.reward("stargazer"))
-	_casino.set_wall_name(str(_ach.extra("profile_name")) if _ach.reward("vradar") and _ach.extra("profile_name") != null else "")
+	if _casino != null:
+		_casino.set_star_ceiling(_ach.reward("stargazer"))
+		_casino.set_wall_name(str(_ach.extra("profile_name")) if _ach.reward("vradar") and _ach.extra("profile_name") != null else "")
 	_jimbo.set_goggles(_ach.reward("vradar"))
 	_set_radar(_ach.reward("vradar"))
 	_style_card_stand()
@@ -4145,7 +4688,7 @@ func _tick_achievements(delta: float) -> void:
 		return
 	_tick_vr_handling(delta)
 	_tick_jimbo(delta)
-	if _ach.reward("ghost_hunter") and _casino.visible:
+	if _ach.reward("ghost_hunter") and _casino != null and _casino.visible:
 		_ghost_next -= delta
 		if _ghost_next <= 0.0:
 			_ghost_next = randf_range(25.0, 45.0)
@@ -4980,12 +5523,14 @@ func _step_test_boss(dir: int) -> void:
 
 func _apply_test_boss() -> void:
 	if _test.boss_index >= 0:
-		_casino.set_boss(_test.boss_key(), _test.boss_colour())
-		_casino._boss_room.vessel_fill = 0.6 # (Violet Vessel: a half full chalice)
-		_casino.set_mood(8 if _test.boss_key().begins_with("bl_final") else 4, true, _heat)
+		if _casino != null:
+			_casino.set_boss(_test.boss_key(), _test.boss_colour())
+			_casino._boss_room.vessel_fill = 0.6 # (Violet Vessel: a half full chalice)
+			_casino.set_mood(8 if _test.boss_key().begins_with("bl_final") else 4, true, _heat)
 	else:
-		_casino.set_boss(_boss_key, Color(1.0, 0.1, 0.1))
-		_casino.set_mood(1, false, _heat)
+		if _casino != null:
+			_casino.set_boss(_boss_key, Color(1.0, 0.1, 0.1))
+			_casino.set_mood(1, false, _heat)
 		if not _state.is_empty():
 			_apply_state(_state) # back to what the game says
 
@@ -5004,7 +5549,8 @@ func _set_jimbo(on: bool) -> void:
 
 func _set_ambience(on: bool) -> void:
 	_ambience_on = on
-	_casino.ambience.set_active(_backdrop == Backdrop.ROOM and on)
+	if _casino != null:
+		_casino.ambience.set_active(_backdrop == Backdrop.ROOM and on)
 	var cfg := ConfigFile.new()
 	cfg.load(LAYOUT_FILE)
 	cfg.set_value("settings", "casino_sounds", on)
@@ -5042,7 +5588,8 @@ func _set_hands(on: bool) -> void:
 ## button shows the current state.
 func _set_calm(on: bool) -> void:
 	_calm = on
-	_casino.set_calm(on)
+	if _casino != null:
+		_casino.set_calm(on)
 	var cfg := ConfigFile.new()
 	cfg.load(LAYOUT_FILE)
 	cfg.set_value("settings", "calm_lights", on)
@@ -5060,6 +5607,7 @@ func _set_left_handed(on: bool) -> void:
 	if _calibrating:
 		_set_calibrating(false) # saves the current mode's layout first
 	_left_handed = on
+	_menu_pinch_latched = false
 	var cfg := ConfigFile.new()
 	cfg.load(LAYOUT_FILE)
 	cfg.set_value("settings", "left_handed", on)
@@ -5151,11 +5699,63 @@ func _next_backdrop() -> void:
 	_set_backdrop(modes[(i + 1) % modes.size()])
 
 
+## Build the virtual casino only when the player explicitly selects that backdrop.
+## CasinoRoom creates a large amount of geometry, lights and audio in _ready(), so keeping
+## the node out of the scene tree avoids that work (and its ongoing processing) in passthrough.
+func _ensure_casino() -> void:
+	if _casino != null and is_instance_valid(_casino):
+		return
+	_casino = CasinoRoom.new()
+	_casino.name = "CasinoRoom"
+	add_child(_casino) # _ready() builds the room here, and nowhere during passthrough startup
+	_casino.visible = true
+	_casino.set_performance(_perf)
+	_casino.set_floor(_floor_cm / 100.0)
+	_casino.set_calm(_calm)
+	_casino.ambience.set_active(_ambience_on)
+	if _sounds != null:
+		_casino.ambience.sounds = _sounds
+	if _eyes != null and _casino._boss_room != null:
+		_casino._boss_room.eyes = _eyes
+	if _ach != null:
+		_apply_rewards()
+	# Restore the latest game state if the casino is opened in the middle of a run.
+	if not _state.is_empty():
+		var round_info: Dictionary = _state.get("round", {})
+		var blind: Dictionary = _state.get("blind", {})
+		var state_name := str(_state.get("state_name", ""))
+		var in_run := ROUND_STATES.has(state_name)
+		var ante := int(round_info.get("ante", 1)) if in_run else 1
+		var boss_round := in_run and bool(blind.get("boss", false))
+		_casino.set_mood(ante, boss_round, _heat)
+		_casino.set_boss(_boss_key, Board.to_color(blind.get("colour")) if blind.get("colour") != null else Color(1.0, 0.1, 0.1))
+		if _test != null and _test.boss_index >= 0:
+			_apply_test_boss()
+		_casino.set_ante(ante, str(_state.get("blind_on_deck", "")), in_run)
+		_casino.set_run_chips(float(round_info.get("run_chips", 0)) if in_run else 0.0)
+		_casino.set_stats(_state.get("stats", {}) if _state.get("stats") is Dictionary else {})
+		_casino.set_heat(_heat)
+		_casino.set_tension(_tension)
+		_casino.set_mountains_visible(not bool(_state.get("solatro", false)))
+
+
+## Free the whole virtual room when leaving it; passthrough then has no casino scene in memory.
+func _release_casino() -> void:
+	if _casino != null and is_instance_valid(_casino):
+		_casino.queue_free()
+	_casino = null
+
+
 func _set_backdrop(mode: Backdrop) -> void:
 	_backdrop = mode
 	_set_blob_shadows(false)
 	var see_through := mode != Backdrop.ROOM
-	_casino.visible = not see_through
+	if mode == Backdrop.ROOM:
+		_ensure_casino()
+	else:
+		_release_casino()
+	if _casino != null:
+		_casino.visible = true
 	# the casino is lit by its own warm lamps; in passthrough the neutral light shows models best
 	_sun.light_energy = 0.08 if not see_through else 1.0 # late at night: neon and the table lamp light the room
 	_env.ambient_light_color = Color(0.2, 0.17, 0.26) if not see_through else Color(0.6, 0.6, 0.6)
@@ -5173,7 +5773,8 @@ func _set_backdrop(mode: Backdrop) -> void:
 	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC if mode == Backdrop.ROOM else Environment.TONE_MAPPER_LINEAR
 	_env.adjustment_enabled = mode == Backdrop.ROOM
 	_jimbo.visible = mode == Backdrop.ROOM and _jimbo_on # Jimbo only sits at the virtual casino table (and can be sent away)
-	_casino.ambience.set_active(mode == Backdrop.ROOM and _ambience_on) # the casino's slot machines, glasses, chips
+	if _casino != null:
+		_casino.ambience.set_active(mode == Backdrop.ROOM and _ambience_on) # the casino's slot machines, glasses, chips
 	_set_room_reverb(mode == Backdrop.ROOM)
 	_stars.set_hard_edges(flat)
 	_confetti.set_hard_edges(flat)
@@ -5278,7 +5879,8 @@ func _apply_perf() -> void:
 	if _vr:
 		get_viewport().msaa_3d = _perf_msaa()
 	_env.glow_enabled = _backdrop == Backdrop.ROOM and not _perf
-	_casino.set_performance(_perf)
+	if _casino != null:
+		_casino.set_performance(_perf)
 	if _end_spot != null:
 		_end_spot.shadow_enabled = not _perf
 
@@ -5308,8 +5910,8 @@ func _build_scene() -> void:
 	light.rotation_degrees = Vector3(-50, 30, 0)
 
 	_sun = light
-	_casino = CasinoRoom.new() # the "virtual room" background
-	add_child(_casino)
+	# CasinoRoom is created lazily only if the player chooses the virtual-room backdrop.
+	_casino = null
 
 	var layer := CanvasLayer.new()
 	add_child(layer)
@@ -5359,7 +5961,7 @@ func _build_scene() -> void:
 	if _vr:
 		_build_xr_rig()
 		_board.rotation_degrees = Vector3(-10, 0, 0) # lean back a little like a lectern
-		_set_backdrop(Backdrop.ROOM) # always starts in the casino (dark / passthrough via the VR menu)
+		_set_backdrop(Backdrop.PASSTHROUGH if _passthrough_supported() else Backdrop.DARK) # keep the heavy casino unloaded at startup
 	else:
 		_camera = Camera3D.new()
 		add_child(_camera)
@@ -5371,35 +5973,36 @@ func _build_scene() -> void:
 	_board.position.z = BOARD_FORWARD
 	_register_calibratable("Spieltafel", _board)
 	_register_calibratable("Blind-Chip", _chip)
-	_score_tower = ScoreTower.new() # the blind's score so far against its target, beside the chip
-	_score_tower.name = "ScoreTower"
-	_score_tower.position = SCORE_POS
-	_score_tower.visible = false
-	_layout.add_child(_score_tower)
-	_register_calibratable("Score-Turm", _score_tower, false, 0.27) # handle above the gold ring
-	_run_info = RunInfoBoard.new()
-	_run_info.name = "RunInfoBoard"
-	_run_info.position = RUN_INFO_POS
-	_run_info.rotation_degrees = Vector3(0, RUN_INFO_YAW, 0)
-	_run_info.scale = Vector3.ONE * RUN_INFO_SCALE
-	_run_info.visible = false
-	_layout.add_child(_run_info)
-	_register_calibratable("Run-Info", _run_info, false, 0.21) # handle above the board
-	# handle well above the mat: lower it onto the real table without the controller hitting the table
-	_register_calibratable("Joker-Tafel", _joker_table, false, 0.25)
-	_register_calibratable("Kartenstapel", _deck, true, 0.17) # handle above the "52 / 52" count
-	_register_calibratable("Geldstapel", _coins, true)
-	_register_calibratable("Münzschlitz", _coin_slot, true, 0.1)
-	_register_calibratable("Kartentasche", _bag, true, 0.16) # handle above the cards in the stand
-	# deck, money, coin slot and card stand are simply gripped and slid (always, also while calibrating):
-	# they keep their saved place and the reset, but need no orange handle
-	for node in [_deck, _coins, _coin_slot, _bag]:
-		node.set_meta("no_handle", true)
-	_register_calibratable("Play Stand", _play_stand, false, 0.12) # the stand the played cards lie on
-	if _shop_machine != null:
-		_register_calibratable("Reroll-Automat", _shop_machine, false, 0.42) # reroll machine and Next Round: anywhere
 	if _vr:
-		_register_calibratable("Ladentheke", _counter, false, 0.2) # the shop's sales counter: anywhere, any tilt
+		_score_tower = ScoreTower.new() # the blind's score so far against its target, beside the chip
+		_score_tower.name = "ScoreTower"
+		_score_tower.position = SCORE_POS
+		_score_tower.visible = false
+		_layout.add_child(_score_tower)
+		_register_calibratable("Score-Turm", _score_tower, false, 0.27) # handle above the gold ring
+		_run_info = RunInfoBoard.new()
+		_run_info.name = "RunInfoBoard"
+		_run_info.position = RUN_INFO_POS
+		_run_info.rotation_degrees = Vector3(0, RUN_INFO_YAW, 0)
+		_run_info.scale = Vector3.ONE * RUN_INFO_SCALE
+		_run_info.visible = false
+		_layout.add_child(_run_info)
+		_register_calibratable("Run-Info", _run_info, false, 0.21) # one shared board and handle
+		# handle well above the mat: lower it onto the real table without the controller hitting the table
+		_register_calibratable("Joker-Tafel", _joker_table, false, 0.25)
+		_register_calibratable("Kartenstapel", _deck, true, 0.17) # handle above the "52 / 52" count
+		_register_calibratable("Geldstapel", _coins, true)
+		_register_calibratable("Münzschlitz", _coin_slot, true, 0.1)
+		_register_calibratable("Kartentasche", _bag, true, 0.16) # handle above the cards in the stand
+		# deck, money, coin slot and card stand are simply gripped and slid (always, also while calibrating):
+		# they keep their saved place and the reset, but need no orange handle
+		for node in [_deck, _coins, _coin_slot, _bag]:
+			node.set_meta("no_handle", true)
+		_register_calibratable("Play Stand", _play_stand, false, 0.12) # the stand the played cards lie on
+		if _shop_machine != null:
+			_register_calibratable("Reroll-Automat", _shop_machine, false, 0.42) # reroll machine and Next Round: anywhere
+		if _vr:
+			_register_calibratable("Ladentheke", _counter, false, 0.2) # the shop's sales counter: anywhere, any tilt
 	# (no handles for the joker places: every joker is simply picked up and put where you like)
 	if _vr: # position, tilt and size of the card fan, relative to the hand that holds it
 		_register_calibratable("Kartenfächer", _fan_anchor)
@@ -5674,6 +6277,8 @@ var _bag: Node3D                 # the leather bag the consumables stand in
 var _play_stand: Node3D
 var _counter: ShopCounter         # the shop as a sales counter on the table (VR)
 var _next_round: Node3D          # the Next Round button above the reroll machine (VR)
+var _next_round_visual: MeshInstance3D
+var _next_round_tween: Tween
 var _play_cards := {}            # card id -> card lying on the table
 var _hand_last := {}             # hand card id -> its last transform (played cards fly from there)
 var _consumables := {}           # uid -> card standing in the rack
@@ -5855,8 +6460,10 @@ func _build_table_fun() -> void:
 	_sounds = SoundBank.new()
 	add_child(_sounds)
 	_sounds.where = _sound_position
-	_casino.ambience.sounds = _sounds
-	_casino._boss_room.eyes = _eyes # The Eye looks at you
+	if _casino != null:
+		_casino.ambience.sounds = _sounds
+		if _casino._boss_room != null:
+			_casino._boss_room.eyes = _eyes # The Eye looks at you
 	_coins.landed.connect(_on_coin_landed) # every coin that lands on the pile clinks
 	_planets = HandPlanets.new()
 	_layout.add_child(_planets) # fixed in the room, centred over the player's place
@@ -5893,6 +6500,7 @@ func _build_next_round_button() -> void:
 	_next_round.name = "NextRound"
 	_shop_machine.add_child(_next_round)
 	var box := MeshInstance3D.new()
+	_next_round_visual = box
 	var b := BoxMesh.new()
 	b.size = Vector3(0.12, 0.05, 0.025)
 	box.mesh = b
@@ -5962,14 +6570,14 @@ func _make_card_bag() -> Node3D:
 	stand.add_child(front)
 	var slope := MeshInstance3D.new()
 	var sb := BoxMesh.new()
-	sb.size = Vector3(w, 0.03, 0.012)
+	sb.size = Vector3(w, 0.05, 0.012)
 	slope.mesh = sb
 	slope.material_override = wood
 	slope.position = Vector3(0, 0.0, 0.0)
 	front.add_child(slope)
 	var plate := MeshInstance3D.new()
 	var pb := BoxMesh.new()
-	pb.size = Vector3(w - 0.016, 0.024, 0.002)
+	pb.size = Vector3(w - 0.016, 0.05, 0.002)
 	plate.mesh = pb
 	plate.material_override = brass
 	plate.position = Vector3(0, 0.0, 0.007)
@@ -5977,14 +6585,88 @@ func _make_card_bag() -> Node3D:
 	for i in 2:
 		var l := Label3D.new()
 		l.name = "Jokers" if i == 0 else "Consumables"
-		l.font_size = 32
-		l.pixel_size = 0.00033
+		l.font_size = 28
+		l.pixel_size = 0.0003
 		l.outline_size = 0
 		l.modulate = Color(0.15, 0.08, 0.03)
-		l.position = Vector3(-w * 0.25 + i * w * 0.5 - 0.004 * i, 0.0, 0.0085)
+		l.position = Vector3(-w * 0.25 + i * w * 0.5 - 0.004 * i, 0.012, 0.0085)
 		front.add_child(l)
+	var fool_card := Label3D.new()
+	fool_card.name = "FoolLastCard"
+	fool_card.text = _last_fool_card_name
+	fool_card.font_size = 27
+	fool_card.pixel_size = 0.0003
+	fool_card.outline_size = 0
+	fool_card.modulate = Color(0.15, 0.08, 0.03)
+	fool_card.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fool_card.position = Vector3(0, -0.013, 0.0085)
+	front.add_child(fool_card)
 	GameFont.apply_to(stand)
 	return stand
+
+
+# The Fool copies the last Tarot or Planet card used in the current run.
+# Keep that source card's name on the rack; The Fool itself must not overwrite it.
+var _last_fool_card_name := "NONE"
+
+const FOOL_CARD_NAMES := {
+	"c_fool": "The Fool",
+	"c_magician": "The Magician", "c_high_priestess": "The High Priestess",
+	"c_empress": "The Empress", "c_emperor": "The Emperor",
+	"c_heirophant": "The Hierophant", "c_lovers": "The Lovers",
+	"c_chariot": "The Chariot", "c_justice": "Justice",
+	"c_hermit": "The Hermit", "c_wheel_of_fortune": "Wheel of Fortune",
+	"c_strength": "Strength", "c_hanged_man": "The Hanged Man",
+	"c_death": "Death", "c_temperance": "Temperance", "c_devil": "The Devil",
+	"c_tower": "The Tower", "c_star": "The Star", "c_moon": "The Moon",
+	"c_sun": "The Sun", "c_judgement": "Judgement", "c_world": "The World",
+	"c_pluto": "Pluto", "c_mercury": "Mercury", "c_uranus": "Uranus",
+	"c_venus": "Venus", "c_saturn": "Saturn", "c_jupiter": "Jupiter",
+	"c_earth": "Earth", "c_mars": "Mars", "c_neptune": "Neptune",
+	"c_planet_x": "Planet X", "c_ceres": "Ceres", "c_eris": "Eris"
+}
+
+
+func _card_display_name(item: Dictionary) -> String:
+	for field in ["name", "card_name", "label", "title"]:
+		var given := str(item.get(field, "")).strip_edges()
+		if given != "":
+			return given
+	var key := str(item.get("key", item.get("card_key", ""))).strip_edges()
+	if key == "":
+		return ""
+	if FOOL_CARD_NAMES.has(key):
+		return str(FOOL_CARD_NAMES[key])
+	# Fallback for modded Tarot/Planet cards: make their key readable.
+	var readable := key
+	if readable.begins_with("c_"):
+		readable = readable.substr(2)
+	return readable.replace("_", " ").capitalize()
+
+
+func _remember_fool_source(data: Dictionary) -> void:
+	var item := data.duplicate()
+	if _card_display_name(item) == "":
+		var uid := int(data.get("uid", data.get("id", -1)))
+		for scene_item in _last_scene.get("items", []):
+			if int(scene_item.get("id", -1)) == uid:
+				item = scene_item
+				break
+	var card_name := _card_display_name(item)
+	if card_name == "":
+		return
+	# The Fool reuses the previous Tarot/Planet card, so don't replace it with itself.
+	if card_name.to_lower() == "the fool" or str(item.get("key", "")).to_lower() == "c_fool":
+		return
+	_set_last_fool_card(card_name)
+
+
+func _set_last_fool_card(card_name: String) -> void:
+	_last_fool_card_name = card_name if card_name.strip_edges() != "" else "NONE"
+	if _bag != null and is_instance_valid(_bag):
+		var label := _bag.find_child("FoolLastCard", true, false) as Label3D
+		if label != null:
+			label.text = _last_fool_card_name
 
 
 ## The counts on the stand's plate, from the game's card areas ("3/5"; red when full).
@@ -6410,7 +7092,8 @@ func _apply_table_fun(state: Dictionary, in_run: bool) -> void:
 	var blind: Dictionary = state.get("blind", {})
 	var ante := int(round_info.get("ante", 1)) if in_run else 1
 	var boss_round := in_run and bool(blind.get("boss", false)) and ROUND_STATES.has(name)
-	_casino.set_mood(ante, boss_round, _heat)
+	if _casino != null:
+		_casino.set_mood(ante, boss_round, _heat)
 	# the boss blind changes the room: its chip's colour and its own effect (walls, eye, chains ...)
 	var boss_was := _boss_key
 	_boss_key = str(blind.get("key", "")) if boss_round else ""
@@ -6419,12 +7102,15 @@ func _apply_table_fun(state: Dictionary, in_run: bool) -> void:
 	if _test != null and _test.boss_index >= 0: # (the test tools' boss preview wins)
 		_apply_test_boss()
 	else:
-		_casino.set_boss(_boss_key, Board.to_color(blind.get("colour")) if blind.get("colour") != null else Color(1.0, 0.1, 0.1))
-	_casino.set_ante(ante, str(state.get("blind_on_deck", "")), in_run) # the Ante clock, "NOW SERVING"
-	_casino.set_run_chips(float(round_info.get("run_chips", 0)) if in_run else 0.0) # the chip mountain
+		if _casino != null:
+			_casino.set_boss(_boss_key, Board.to_color(blind.get("colour")) if blind.get("colour") != null else Color(1.0, 0.1, 0.1))
+	if _casino != null:
+		_casino.set_ante(ante, str(state.get("blind_on_deck", "")), in_run) # the Ante clock, "NOW SERVING"
+		_casino.set_run_chips(float(round_info.get("run_chips", 0)) if in_run else 0.0) # the chip mountain
 	if in_run and _vr and float(round_info.get("run_chips", 0)) >= pow(10.0, ChipMountain.LOG_TO):
 		_ach.add("mountain") # the second mountain grows
-	_casino.set_stats(state.get("stats", {}) if state.get("stats") is Dictionary else {}) # Hall of Fame / Shame
+	if _casino != null:
+		_casino.set_stats(state.get("stats", {}) if state.get("stats") is Dictionary else {}) # Hall of Fame / Shame
 	if _pack != null and is_instance_valid(_pack) and not _pack.is_ripped() and not state.get("pack_waiting", false):
 		_pack.queue_free() # the game opened it by itself (time out)
 		_pack = null
@@ -6454,7 +7140,8 @@ func _set_heat(flames: Array) -> void:
 	if h > 0.45 and _heat <= 0.45:
 		_jimbo.react("cheer")
 	_heat = h
-	_casino.set_heat(h)
+	if _casino != null:
+		_casino.set_heat(h)
 
 
 # ---------------------------------------------------------------- played cards on the table
@@ -6588,13 +7275,15 @@ func _animate_play_cards(delta: float) -> void:
 		var from: Transform3D = card.get_meta("from", target)
 		var e := 1.0 - (1.0 - t) * (1.0 - t)
 		var xf := from.interpolate_with(target, e)
-		xf.origin.y += sin(t * PI) * 0.06 # a little hop through the air
+		xf.origin.y += sin(t * PI) * 0.075 # a little hop through the air
+		xf.basis = xf.basis * Basis(Vector3.FORWARD, sin(t * PI) * 0.075) # playful in-flight twist
 		card.global_transform = xf
 		var bump: float = card.get_meta("bump", 0.0)
 		if bump > 0.0:
 			bump = maxf(bump - delta * 4.0, 0.0)
 			card.set_meta("bump", bump)
-		card.scale = Vector3.ONE * (1.0 + 0.25 * sin(bump * PI))
+		var landing_pop: float = 0.07 * sin(t * PI)
+		card.scale = Vector3(1.0 + landing_pop, 1.0 - landing_pop * 0.45, 1.0 + landing_pop) * (1.0 + 0.25 * sin(bump * PI))
 
 
 ## "+30", "X2", "$3": the card (or joker) that scored pops and its number floats up from it.
@@ -6631,7 +7320,8 @@ func _score_pop(ev: Dictionary) -> void:
 	var tw := create_tween()
 	tw.set_parallel(true)
 	tw.tween_property(label, "global_position", at + Vector3(0, 0.07, 0), 0.9).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
-	tw.tween_property(label, "scale", Vector3.ONE * 1.3, 0.12).from(Vector3.ONE * 0.3)
+	tw.tween_property(label, "scale", Vector3.ONE * 1.48, 0.13).from(Vector3.ONE * 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(label, "rotation", Vector3(0.0, 0.0, deg_to_rad(4.0)), 0.16).from(Vector3(0.0, 0.0, deg_to_rad(-4.0))).set_trans(Tween.TRANS_BACK)
 	tw.tween_property(label, "modulate:a", 0.0, 0.35).set_delay(0.6)
 	tw.chain().tween_callback(label.queue_free)
 	_score_feel(ev, uid, at)
@@ -6650,11 +7340,13 @@ func _on_naneinf(real: bool) -> void:
 	_naneinf_sound("glass1", at, 0.8)
 	_naneinf_sound("explosion_release1", at, 1.0)
 	_jimbo.react("naneinf")
-	_casino.pulse(3.0)
+	if _casino != null:
+		_casino.pulse(3.0)
 	get_tree().create_timer(1.4).timeout.connect(func():
-		if _backdrop != Backdrop.ROOM or not _casino.visible:
+		if _backdrop != Backdrop.ROOM or _casino == null or not _casino.visible:
 			return
-		_casino.naneinf(_eyes())
+		if _casino != null:
+			_casino.naneinf(_eyes())
 		_naneinf_sound("negative", _eyes() + Vector3.UP * 0.5, 0.6)
 		_naneinf_sound("whoosh_long", _eyes(), 0.7))
 
@@ -6743,7 +7435,8 @@ func _on_pack_torn() -> void:
 			_confetti.burst(true, 1.2)
 	_buzz_hand(_point, 1.0, 0.15)
 	_buzz_hand(_holder, 1.0, 0.15)
-	_casino.pulse(0.7)
+	if _casino != null:
+		_casino.pulse(0.7)
 	_jimbo.react("pack")
 
 
@@ -6971,6 +7664,14 @@ func _use_consumable(uid: int, launch: bool) -> void:
 		_rack_hint(card, hint)
 		_buzz_hand(_point, 0.2, 0.05)
 		return
+	if str(card.get_meta("set", "")) in ["Tarot", "Planet"]:
+		var source_data := {}
+		for scene_item in _last_scene.get("items", []):
+			if int(scene_item.get("id", -1)) == uid:
+				source_data = scene_item
+				break
+		if not source_data.is_empty():
+			_remember_fool_source(source_data)
 	_send({"cmd": "use", "target": uid})
 	card.set_meta("gone", 0.0)
 	card.set_meta("launch", launch or str(card.get_meta("set", "")) == "Planet")
@@ -7501,9 +8202,10 @@ func _animate_game_feel(delta: float) -> void:
 	for g in _gloves:
 		g.scale = Vector3.ONE * move_toward(g.scale.x, glove_size, delta * 1.5)
 	# the room's sounds follow the game's sound volume and go quiet in the last hand
-	_casino.ambience.volume = clampf(_sounds.last_volume / 0.15, 0.0, 1.5)
-	_casino.ambience.hush = move_toward(_casino.ambience.hush, 1.0 if _tension else 0.0, delta * 0.7)
-	if _backdrop == Backdrop.ROOM: # the last hand: the room's own light and the haze go dark too
+	if _casino != null:
+		_casino.ambience.volume = clampf(_sounds.last_volume / 0.15, 0.0, 1.5)
+		_casino.ambience.hush = move_toward(_casino.ambience.hush, 1.0 if _tension else 0.0, delta * 0.7)
+	if _backdrop == Backdrop.ROOM and _casino != null: # the last hand: the room's own light and the haze go dark too
 		var a := _casino.tension_amount()
 		_env.ambient_light_color = Color(0.2, 0.17, 0.26).lerp(Color(0.02, 0.015, 0.03), a)
 		_env.glow_intensity = 0.55 if _calm else 0.8 # Calm Lights: softer bloom halos
@@ -7593,7 +8295,8 @@ func _animate_hand_draw(delta: float) -> void:
 		var to: Transform3D = (body.get_parent() as Node3D).global_transform * home
 		var e := 1.0 - pow(1.0 - t, 3.0)
 		var xf := _deck_pose().interpolate_with(to, e)
-		xf.origin.y += sin(t * PI) * 0.1
+		xf.origin.y += sin(t * PI) * 0.11
+		xf.basis = xf.basis * Basis(Vector3.FORWARD, sin(t * PI) * 0.10)
 		body.global_transform = xf
 
 
@@ -7729,7 +8432,8 @@ func _fly_purchase(ev: Dictionary) -> void:
 					j.visible = true
 					j.set_meta("bump", 1.0) # pops up out of the card
 				_buzz_hand(_point, 0.5, 0.08)
-				_casino.pulse(0.4)
+				if _casino != null:
+					_casino.pulse(0.4)
 		"Tarot", "Planet", "Spectral":
 			stays = true
 			to = func():
@@ -7768,7 +8472,8 @@ func _update_tension(state: Dictionary, in_run: bool, name: String) -> void:
 		tense = false
 	if tense != _tension:
 		_tension = tense
-		_casino.set_tension(tense)
+		if _casino != null:
+			_casino.set_tension(tense)
 		if tense:
 			_jimbo.react("last_hand", 0.8)
 		_beat_time = 0.0
@@ -7776,7 +8481,8 @@ func _update_tension(state: Dictionary, in_run: bool, name: String) -> void:
 	if in_run and ROUND_STATES.has(name) and need > 0.0 and _last_chips >= 0.0 and _last_chips < need and chips >= need:
 		_buzz_hand(_point, 1.0, 0.35)
 		_buzz_hand(_holder, 1.0, 0.35)
-		_casino.pulse(2.5)
+		if _casino != null:
+			_casino.pulse(2.5)
 		_jimbo.react("cheer")
 	_last_chips = chips if in_run else -1.0
 	# a boss blind steps up once per blind, when its round starts
@@ -7814,7 +8520,8 @@ func _score_feel(ev: Dictionary, uid: int, at: Vector3) -> void:
 		get_tree().create_timer(0.09).timeout.connect(func(): _buzz_hand(_holder, 0.7, 0.03))
 		return
 	_buzz_hand(_point, amp, 0.035)
-	_casino.pulse(0.8 if kind == "x_mult" else 0.3)
+	if _casino != null:
+		_casino.pulse(0.8 if kind == "x_mult" else 0.3)
 	if _play_cards.has(uid) or _hand_cards.has(uid):
 		_last_card_pop = {"t": now, "pos": at - Vector3(0, 0.06, 0)}
 	elif _jokers.has(uid) and is_instance_valid(_jokers[uid]):
@@ -7914,14 +8621,16 @@ func _start_boss_intro(blind: Dictionary) -> void:
 	var final := str(blind.get("key", "")).begins_with("bl_final")
 	_intro_scale = 3.4 if final else 2.4
 	if final:
-		_casino.pulse(3.0)
+		if _casino != null:
+			_casino.pulse(3.0)
 		_buzz_hand(_point, 1.0, 0.6)
 		_buzz_hand(_holder, 1.0, 0.6)
 	_chip_home = _chip.transform
 	_boss_intro_t = 0.0
 	_buzz_hand(_point, 0.6, 0.4)
 	_buzz_hand(_holder, 0.6, 0.4)
-	_casino.pulse(1.5)
+	if _casino != null:
+		_casino.pulse(1.5)
 
 
 func _animate_boss_intro(delta: float) -> void:
@@ -8016,7 +8725,8 @@ func _animate_chip_defeat(delta: float) -> void:
 		var hold := 0.6 if _chip_defeat_boss else 0.25
 		_buzz_hand(_point, 1.0, hold)
 		_buzz_hand(_holder, 1.0, hold)
-		_casino.pulse(3.0 if _chip_defeat_boss else 1.5)
+		if _casino != null:
+			_casino.pulse(3.0 if _chip_defeat_boss else 1.5)
 		_jimbo.react("win" if _chip_defeat_boss else "won_blind")
 	if _chip_defeat_t > crack + 1.0:
 		_chip_defeat_t = -1.0
@@ -8096,7 +8806,8 @@ func _run_end_scene(won: bool) -> void:
 	_end_won = won
 	if won:
 		_start_chip_rain()
-		_casino.jackpot()
+		if _casino != null:
+			_casino.jackpot()
 	else:
 		if _end_spot == null:
 			_end_spot = SpotLight3D.new()
@@ -8120,8 +8831,9 @@ func _animate_run_end(delta: float) -> void:
 		return
 	# game over: dark room, spotlight on Jimbo
 	var dark := _end_t < END_DARK
-	_casino.set_tension(dark or _tension)
-	_casino.ambience.hush = maxf(_casino.ambience.hush, 1.0 if dark else 0.0)
+	if _casino != null:
+		_casino.set_tension(dark or _tension)
+		_casino.ambience.hush = maxf(_casino.ambience.hush, 1.0 if dark else 0.0)
 	if _end_spot != null:
 		var target := _jimbo.global_position
 		_end_spot.global_transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), target + Vector3(0, 2.2, 0))
@@ -8130,7 +8842,8 @@ func _animate_run_end(delta: float) -> void:
 		_end_spot.visible = _jimbo.visible and e > 0.0
 	if _end_t > END_DARK + 1.5:
 		_end_t = -1.0
-		_casino.set_tension(_tension)
+		if _casino != null:
+			_casino.set_tension(_tension)
 
 
 ## Colourful casino chips falling from the ceiling over the card table for a few seconds.

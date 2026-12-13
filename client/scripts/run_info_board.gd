@@ -1,5 +1,9 @@
 class_name RunInfoBoard
 extends Node3D
+
+const PokerHandsBoardScript = preload("res://scripts/poker_hands_board.gd")
+const PAGE_TOGGLE_ID := 900001
+const WRIST_MENU_TOGGLE_ID := 900002
 ## The game's Run Info (its "Blinds" page) as a board of its own that stays up during the run: the
 ## ante's Small Blind, Big Blind and boss side by side, each with its state (Current / Upcoming /
 ## Defeated / Skipped), the score it needs, its reward, the boss rule and the tag for skipping it.
@@ -38,9 +42,61 @@ func _ready() -> void:
 	add_child(body)
 	_content = Node3D.new()
 	add_child(_content)
+	var poker: Variant = PokerHandsBoardScript.new()
+	poker.embedded = true
+	poker.name = "PokerHandsPage"
+	add_child(poker)
+	_poker_page = poker
+	
+	# Red side tab: its visual is grouped so it can squash and spring back when clicked.
+	_toggle_visual = Node3D.new()
+	_toggle_visual.name = "PageToggleVisual"
+	_toggle_visual.position = Vector3(W * 0.5 + 0.019, H * 0.5 - 0.055, 0.012)
+	add_child(_toggle_visual)
+	_box(Vector3(0.038, 0.105, 0.014), Vector3.ZERO, _mat(RED, 0.65, 0.35), _toggle_visual)
+	_toggle_label = _label(_toggle_visual, ">", 38, Color.WHITE, Vector3(0, 0, 0.009))
+	var toggle_body := StaticBody3D.new()
+	toggle_body.name = "PageToggle"
+	toggle_body.set_meta("target_id", PAGE_TOGGLE_ID)
+	toggle_body.set_meta("kind", "board_toggle")
+	var toggle_shape := CollisionShape3D.new()
+	var toggle_box := BoxShape3D.new()
+	toggle_box.size = Vector3(0.05, 0.12, 0.035)
+	toggle_shape.shape = toggle_box
+	toggle_body.position = Vector3(W * 0.5 + 0.019, H * 0.5 - 0.055, 0.012)
+	toggle_body.add_child(toggle_shape)
+	add_child(toggle_body)
+
+	# Green button just below the red page switch: opens/closes the wrist menu.
+	_menu_toggle_visual = Node3D.new()
+	_menu_toggle_visual.name = "WristMenuToggleVisual"
+	_menu_toggle_visual.position = Vector3(W * 0.5 + 0.019, 0.005, 0.012)
+	add_child(_menu_toggle_visual)
+	_box(Vector3(0.038, 0.105, 0.014), Vector3.ZERO,
+		_mat(Color(0.12, 0.72, 0.30), 0.65, 0.35), _menu_toggle_visual)
+	_label(_menu_toggle_visual, "≡", 38, Color.WHITE, Vector3(0, 0, 0.009))
+	var menu_body := StaticBody3D.new()
+	menu_body.name = "WristMenuToggle"
+	menu_body.set_meta("target_id", WRIST_MENU_TOGGLE_ID)
+	menu_body.set_meta("kind", "wrist_menu_toggle")
+	var menu_shape := CollisionShape3D.new()
+	var menu_box := BoxShape3D.new()
+	menu_box.size = Vector3(0.05, 0.12, 0.035)
+	menu_shape.shape = menu_box
+	menu_body.position = _menu_toggle_visual.position
+	menu_body.add_child(menu_shape)
+	add_child(menu_body)
+	_apply_page_visibility()
 
 
 var _content: Node3D
+var _poker_page
+var _page_poker := false
+var _toggle_label: Label3D
+var _toggle_visual: Node3D
+var _toggle_tween: Tween
+var _menu_toggle_visual: Node3D
+var _menu_toggle_tween: Tween
 
 
 ## The blinds from the mod (state "run_blinds") and the ante. Rebuilt only when something changed;
@@ -63,6 +119,55 @@ func set_data(blinds: Array, ante: int) -> void:
 func reaches(at: Vector3) -> bool:
 	var p := global_transform.affine_inverse() * at
 	return absf(p.x) < W * 0.5 + 0.03 and absf(p.y) < H * 0.5 + 0.03 and absf(p.z) < 0.08
+
+
+
+func set_poker_data(hands: Array) -> void:
+	if _poker_page != null:
+		_poker_page.set_data(hands)
+
+
+func toggle_page() -> void:
+	_page_poker = not _page_poker
+	if _toggle_label != null:
+		_toggle_label.text = "<" if _page_poker else ">"
+	_bounce_toggle()
+	_apply_page_visibility()
+
+
+func _bounce_toggle() -> void:
+	if _toggle_visual == null or not is_instance_valid(_toggle_visual):
+		return
+	if _toggle_tween != null and _toggle_tween.is_running():
+		_toggle_tween.kill()
+	_toggle_visual.scale = Vector3.ONE
+	_toggle_visual.rotation = Vector3.ZERO
+	_toggle_tween = create_tween()
+	_toggle_tween.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_toggle_tween.tween_property(_toggle_visual, "scale", Vector3(0.78, 0.88, 1.12), 0.075)
+	_toggle_tween.tween_property(_toggle_visual, "scale", Vector3(1.10, 1.08, 0.96), 0.12)
+	_toggle_tween.tween_property(_toggle_visual, "scale", Vector3.ONE, 0.10)
+
+
+func bounce_wrist_menu_toggle() -> void:
+	if _menu_toggle_visual == null or not is_instance_valid(_menu_toggle_visual):
+		return
+	if _menu_toggle_tween != null and _menu_toggle_tween.is_running():
+		_menu_toggle_tween.kill()
+	_menu_toggle_visual.scale = Vector3.ONE
+	_menu_toggle_visual.rotation = Vector3.ZERO
+	_menu_toggle_tween = create_tween()
+	_menu_toggle_tween.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_menu_toggle_tween.tween_property(_menu_toggle_visual, "scale", Vector3(0.78, 0.88, 1.12), 0.075)
+	_menu_toggle_tween.tween_property(_menu_toggle_visual, "scale", Vector3(1.10, 1.08, 0.96), 0.12)
+	_menu_toggle_tween.tween_property(_menu_toggle_visual, "scale", Vector3.ONE, 0.10)
+
+
+func _apply_page_visibility() -> void:
+	if _content != null:
+		_content.visible = not _page_poker
+	if _poker_page != null:
+		_poker_page.visible = _page_poker
 
 
 func _build(ante: int) -> void:

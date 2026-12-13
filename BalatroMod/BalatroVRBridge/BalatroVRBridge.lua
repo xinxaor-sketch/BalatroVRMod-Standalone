@@ -1042,6 +1042,24 @@ local function hand_levels(in_run)
     return out
 end
 
+-- Complete Run Info -> Poker Hands data, including level-one and never-played hands.
+local function poker_hand_stats(in_run)
+    local out = arr()
+    if not (in_run and G.GAME and G.GAME.hands) then return out end
+    local seen = {}
+    local function add(name)
+        local h = G.GAME.hands[name]
+        if type(h) ~= "table" or h.visible == false then return end
+        local ok, display = pcall(localize, name, "poker_hands")
+        out[#out + 1] = { key = tostring(name), name = ok and tostring(display or name) or tostring(name),
+            played = num(h.played), level = num(h.level), chips = num(h.chips), mult = num(h.mult) }
+        seen[name] = true
+    end
+    for _, name in ipairs(G.handlist or {}) do if G.GAME.hands[name] then add(name) end end
+    for name in pairs(G.GAME.hands) do if not seen[name] then add(name) end end
+    return out
+end
+
 -- Tarot / planet / spectral cards in the consumable slots, and whether they can be used right now
 local function consumable_state(in_run)
     local out = arr()
@@ -1475,6 +1493,7 @@ local function build_state()
         stake_sprite = stake and sprite_ref(stake.atlas or "chips", stake.pos),
         jokers = jokers,
         hand_levels = hand_levels(in_run),
+        poker_hands = poker_hand_stats(in_run),
         -- the Run Info's blinds: VR shows them on a board of its own all through the run
         run_blinds = (function() local ok, r = pcall(run_blinds, in_run); return ok and r or nil end)(),
         consumables = consumable_state(in_run),
