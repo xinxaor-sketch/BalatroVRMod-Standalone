@@ -1,6 +1,7 @@
 # Balatro in VR
 
 This fork is for the implementation of hand tracking for meta quest 3(s):
+I use chatgpt to try to understand how godot work and help with the code.
 
 
 -New hand model made with blender (just some little modifications of the default godot hand model)
