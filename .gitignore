@@ -22,3 +22,4 @@ client/tutorial/*
 client/addons/godotopenxrvendors/
 client/android/
 quest/host/.work/
+client/scripts/main.gd.old
