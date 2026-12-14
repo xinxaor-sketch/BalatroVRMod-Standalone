@@ -60,7 +60,7 @@ You need a **Meta Quest 3 / 3S** in developer mode, a computer to build and inst
    ```
 6. On the headset open **Balatro VR Host** from the library (Unknown sources). It runs Balatro in the background and opens **Balatro in VR** by itself.
 
-**[INSTALL.md](INSTALL.md) has every step in detail** (exact SDK packages, where the settings go, updating, troubleshooting). ## (Not now for the hand tracking method)
+**[INSTALL.md](INSTALL.md) has every step in detail** (exact SDK packages, where the settings go, updating, troubleshooting).
 
 ## Build it yourself
 
@@ -69,7 +69,7 @@ You need a **Meta Quest 3 / 3S** in developer mode, a computer to build and inst
 - `quest/` – build scripts for the two Quest apps
 - `Docs/` – the protocol between mod and client, architecture notes
 
-Everything is built with the scripts in `quest/` (details in `INSTALL.md`): Godot 4.7.2, JDK 17, the Android SDK and `adb` are required.
+Everything is built with the scripts in `quest/` (details in `INSTALL.md`): Godot 4.8, JDK 17, the Android SDK and `adb` are required.
 
 1. `quest/fetch_deps.sh` – Godot Android export templates, OpenXR vendors plugin, signing keystore (once).
 2. `quest/build_client.sh [--install]` – exports the VR client to `Release/BalatroInVR-Quest.apk`.
