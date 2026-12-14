@@ -162,7 +162,7 @@ var _env: Environment
 var _backdrop := Backdrop.ROOM
 var _layout_placed := false
 var _menu_pinch_latched := false # retained for layout compatibility; no longer drives the menu
-var _calib_left_pinch_latched := false # left-hand thumb/index pinch exits Adjust VR Layout once
+var _calib_left_pinch_latched := false # retained; menu exit is now the QUITTER button
 var fan_phase: float = 0.0
 
 # Balatro boot: it loads all assets before mods (and our bridge) start, so we watch for the
@@ -269,7 +269,9 @@ var _calibrating := false
 var _calib_grabbed := ""
 var _calib_offset := Transform3D()
 var _calib_scale := 1.0
+var _calib_resize_reference_distance := 0.045 # left thumb/index spacing when a handle is first grabbed
 var _calib_help: Label3D
+var _calib_exit_button: StaticBody3D
 
 
 func _ready() -> void:
@@ -3278,7 +3280,6 @@ func _is_full_fist(ratios: Array) -> bool:
 
 
 func _update_hand_tracking_grips(delta: float) -> void:
-	_update_calibration_exit_pinch()
 	for controller in [_left, _right]:
 		var controller_id: int = controller.get_instance_id()
 		var tracker := _hand_tracker_for_controller(controller)
@@ -3486,7 +3487,10 @@ func _on_pointer_button(button_name: String) -> void:
 	if _calibrating:
 		match button_name:
 			"trigger_click":
-				_click(_hover_id)
+				if _hover_kind == "calib_exit":
+					_set_calibrating(false)
+				else:
+					_click(_hover_id)
 			"grip_click":
 				_calib_grab(_point)
 			"ax_button":
@@ -4069,6 +4073,38 @@ func _build_calibration_help() -> void:
 	_calib_help.position = Vector3(0, 0.42, 0.45)
 	_calib_help.visible = false
 	_layout.add_child(_calib_help)
+	_build_calibration_exit_button()
+
+
+func _build_calibration_exit_button() -> void:
+	_calib_exit_button = StaticBody3D.new()
+	_calib_exit_button.name = "CalibrationExitButton"
+	_calib_exit_button.position = Vector3(0.52, 0.42, 0.45)
+	_calib_exit_button.collision_layer = 1
+	_calib_exit_button.collision_mask = 0
+	_calib_exit_button.set_meta("target_id", 0)
+	_calib_exit_button.set_meta("kind", "calib_exit")
+	var mesh := MeshInstance3D.new()
+	var shape_mesh := BoxMesh.new()
+	shape_mesh.size = Vector3(0.30, 0.11, 0.025)
+	mesh.mesh = shape_mesh
+	mesh.material_override = _glow_material(Color(0.85, 0.12, 0.16), 1.0)
+	_calib_exit_button.add_child(mesh)
+	var collision := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = shape_mesh.size
+	collision.shape = box
+	_calib_exit_button.add_child(collision)
+	var label := Label3D.new()
+	label.text = "QUITTER"
+	label.font_size = 34
+	label.pixel_size = 0.0008
+	label.outline_size = 8
+	label.no_depth_test = true
+	label.position.z = -0.018
+	_calib_exit_button.add_child(label)
+	_calib_exit_button.visible = false
+	_layout.add_child(_calib_exit_button)
 
 
 func _set_calibrating(on: bool) -> void:
@@ -4081,6 +4117,7 @@ func _set_calibrating(on: bool) -> void:
 	for item in _calib_items.values():
 		item.get_node("CalibHandle").visible = on and not item.has_meta("no_handle")
 	_calib_help.visible = on
+	_calib_exit_button.visible = on
 	_joker_mat.visible = on
 	if _grab_anchor != null:
 		_grab_anchor.get_node("CalibPreview").visible = on
@@ -4130,8 +4167,26 @@ func _calib_grab(hand: XRController3D) -> void:
 	_calib_grabbed = best
 	_calib_hand = hand
 	_calib_scale = node.scale.x
+	_calib_resize_reference_distance = 0.045
+	if hand != _left:
+		var resize_tracker := _hand_tracker_for_controller(_left)
+		if resize_tracker != null and resize_tracker.has_tracking_data:
+			var reference_distance := _calibration_thumb_index_distance(resize_tracker)
+			if reference_distance > 0.0:
+				_calib_resize_reference_distance = reference_distance
 	var unscaled := Transform3D(node.global_transform.basis.orthonormalized(), node.global_transform.origin)
 	_calib_offset = hand.global_transform.affine_inverse() * unscaled
+
+
+func _calibration_thumb_index_distance(tracker: XRHandTracker) -> float:
+	var valid := XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID
+	var thumb_flags := tracker.get_hand_joint_flags(5) # thumb tip
+	var index_flags := tracker.get_hand_joint_flags(10) # index tip
+	if (thumb_flags & valid) == 0 or (index_flags & valid) == 0:
+		return -1.0
+	var thumb_tip := tracker.get_hand_joint_transform(5).origin
+	var index_tip := tracker.get_hand_joint_transform(10).origin
+	return thumb_tip.distance_to(index_tip)
 
 
 func _update_calibration(delta: float) -> void:
@@ -4142,6 +4197,21 @@ func _update_calibration(delta: float) -> void:
 	var stick := _calib_hand.get_vector2("primary")
 	if absf(stick.y) > 0.3 and not on_table:
 		_calib_scale = clampf(_calib_scale * (1.0 + stick.y * delta * 0.8), 0.2, 4.0)
+
+	# Hand-tracking resize gesture: hold an orange handle with the RIGHT hand,
+	# then use the LEFT thumb/index spacing as an analogue control. Pinch to
+	# shrink, spread the fingers to enlarge; the middle/ring/little grip stays
+	# dedicated to holding the object. A small neutral band avoids scale drift.
+	if not on_table and _calib_hand != _left:
+		var resize_tracker := _hand_tracker_for_controller(_left)
+		if resize_tracker != null and resize_tracker.has_tracking_data:
+			var pinch_distance := _calibration_thumb_index_distance(resize_tracker)
+			if pinch_distance > 0.0:
+				# Compare with the finger spacing at the moment the handle was grabbed.
+				# Pinching closer shrinks; spreading farther apart enlarges.
+				var resize_input := pinch_distance - _calib_resize_reference_distance
+				if absf(resize_input) > 0.008:
+					_calib_scale = clampf(_calib_scale * exp(resize_input * delta * 30.0), 0.2, 4.0)
 	var t := _calib_hand.global_transform * _calib_offset
 	var before := Transform3D(node.global_basis.orthonormalized(), node.global_position)
 	node.global_transform = Transform3D(t.basis * Basis.from_scale(Vector3.ONE * _calib_scale), t.origin)
@@ -5737,7 +5807,8 @@ func _update_calibration_help() -> void:
 	var reset_button := "B" if _left_handed else "Y"
 	_calib_help.text = "Adjust VR Layout (%s)\n" % ("left-handed" if _left_handed else "right-handed") \
 		+ "Grip (%s controller) on an orange dot: move & rotate\n" % point_hand \
-		+ "While holding, stick up/down: size\n" \
+		+ "Hold with right hand: left thumb/index pinch = smaller, spread = larger\n" \
+		+ "Point at QUITTER and press trigger to save & exit\n" \
 		+ "%s: save & exit   ·   %s: default layout" % [save_button, reset_button]
 
 
