@@ -255,6 +255,9 @@ var _hand_grip_candidate_time := {}              # controller instance id -> tim
 var _hand_grip_dispatching := false              # custom events must pass through the normal grip handlers
 var _hand_fist_states := {}                      # controller instance id -> remote Joker fist grab state
 var _hand_fist_candidate_time := {}              # controller instance id -> full-fist hold duration over a Joker
+var _hand_fist_candidate_uid := {}               # controller instance id -> stable Joker target during the gesture
+var _hand_fist_candidate_lost_time := {}         # brief ray-tracking gaps tolerated during the gesture
+var _hand_fist_release_time := {}                 # brief finger-tracking gaps tolerated while holding
 var _bundle_prev := Vector3.ZERO     # the grabbing hand last frame (for the flick towards the table)
 var _bundle_flicks: Array = []       # [time, velocity] of the grabbing hand over the last moment
 
@@ -1650,9 +1653,11 @@ func _animate_jokers(delta: float) -> void:
 # always the order of the jokers in the game (which matters for Blueprint, Brainstorm, ...).
 
 const JOKER_GRAB_RADIUS := 0.12
-const JOKER_AIM_GRAB_RADIUS := 0.10 # forgiving distance from the aiming ray to a joker
-const JOKER_AIM_GRAB_LENGTH := 24.0 # remote reach; slightly longer than the visual ray
-const JOKER_AIM_LENGTH := 20.0 # portée du pointage des jokers, en mètres
+const JOKER_AIM_GRAB_RADIUS := 0.08 # tolerance around the ray; nearest alignment wins when zones overlap
+const JOKER_AIM_GRAB_LENGTH := BEAM_LENGTH # only grab what the visible pointer can reach
+const REMOTE_JOKER_GRAB_HOLD_TIME := 0.12 # require a stable closed fist and target for 120 ms
+const REMOTE_JOKER_AIM_LOST_GRACE := 0.10 # tolerate brief hand-tracking/ray jitter
+const REMOTE_JOKER_FIST_RELEASE_TIME := 0.10 # avoid dropping on one bad hand-tracking frame
 
 #A full fist with the pointing hand can pick up a joker from the far end of the table.
 func _aimed_joker_uid() -> int:
@@ -1663,6 +1668,7 @@ func _aimed_joker_uid() -> int:
 	var ray_origin := _ray.global_position
 	var ray_direction := -_ray.global_basis.z.normalized()
 	var best_uid := -1
+	var best_side_distance := JOKER_AIM_GRAB_RADIUS + 0.001
 	var best_along := JOKER_AIM_GRAB_LENGTH + 1.0
 	for uid in _jokers:
 		var inst = _jokers[uid]
@@ -1671,11 +1677,20 @@ func _aimed_joker_uid() -> int:
 		var centre: Vector3 = inst.global_position + inst.global_basis.y * 0.05
 		var to_centre := centre - ray_origin
 		var along := to_centre.dot(ray_direction)
-		if along <= 0.0 or along > JOKER_AIM_GRAB_LENGTH or along >= best_along:
+		if along <= 0.0 or along > JOKER_AIM_GRAB_LENGTH:
 			continue
 		var closest_point := ray_origin + ray_direction * along
-		if closest_point.distance_to(centre) <= JOKER_AIM_GRAB_RADIUS:
+		var side_distance := closest_point.distance_to(centre)
+		if side_distance > JOKER_AIM_GRAB_RADIUS:
+			continue
+		# First choose the Joker closest to the centre of the ray. Only use depth
+		# as a tie-breaker, so a neighbouring Joker cannot win just because it is
+		# a little nearer to the hand.
+		if side_distance < best_side_distance - 0.002 or (
+			absf(side_distance - best_side_distance) <= 0.002 and along < best_along
+		):
 			best_uid = int(uid)
+			best_side_distance = side_distance
 			best_along = along
 	return best_uid
 
@@ -1684,11 +1699,8 @@ func _has_aimed_joker() -> bool:
 	return _aimed_joker_uid() >= 0
 
 
-func _try_grab_aimed_joker(hand: XRController3D) -> bool:
-	if hand != _point:
-		return false
-	var uid := _aimed_joker_uid()
-	if uid < 0:
+func _try_grab_aimed_joker(hand: XRController3D, uid: int) -> bool:
+	if hand != _point or uid < 0:
 		return false
 	if not _begin_grab_joker(uid, hand):
 		return false
@@ -3271,7 +3283,12 @@ func _update_hand_tracking_grips(delta: float) -> void:
 		var controller_id: int = controller.get_instance_id()
 		var tracker := _hand_tracker_for_controller(controller)
 		if tracker == null or not tracker.has_tracking_data:
-			# If tracking disappears while a custom grab is held, release it cleanly.
+			# If tracking disappears during a remote fist grab, release the Joker too.
+			if bool(_hand_fist_states.get(controller_id, false)):
+				_hand_grip_dispatching = true
+				_on_button_released("grip_click", controller)
+				_hand_grip_dispatching = false
+			# If tracking disappears while a normal custom grab is held, release it cleanly.
 			if bool(_hand_grip_states.get(controller_id, false)):
 				_hand_grip_states[controller_id] = false
 				_hand_grip_candidate_time[controller_id] = 0.0
@@ -3279,33 +3296,80 @@ func _update_hand_tracking_grips(delta: float) -> void:
 				_on_button_released("grip_click", controller)
 				_hand_grip_dispatching = false
 			_hand_fist_candidate_time[controller_id] = 0.0
+			_hand_fist_candidate_uid[controller_id] = -1
+			_hand_fist_candidate_lost_time[controller_id] = 0.0
+			_hand_fist_release_time[controller_id] = 0.0
 			_hand_fist_states[controller_id] = false
 			continue
 
-		# The full-fist gesture is exclusively for the active pointing hand and only
-		# when its ray is actually over a Joker. Switch Hand changes _point automatically.
+		# Remote Joker pickup uses a stable target plus a short confirmation time.
+		# A momentary loss of the ray (tracking jitter) no longer cancels the gesture.
 		var fist_ratios := _hand_full_fist_curl_ratios(tracker)
 		var full_fist := _is_full_fist(fist_ratios)
 		var remote_fist_active := bool(_hand_fist_states.get(controller_id, false))
-		var full_fist_aiming: bool = (controller == _point) and full_fist and _has_aimed_joker()
+		var aimed_uid := _aimed_joker_uid() if controller == _point and full_fist else -1
+		var candidate_uid := int(_hand_fist_candidate_uid.get(controller_id, -1))
+		var full_fist_aiming := false
+
 		if controller == _point:
 			if remote_fist_active:
-				# Keep the normal grip suppressed until the opening of the fist.
-				if not full_fist:
-					_hand_fist_states[controller_id] = false
-					_hand_fist_candidate_time[controller_id] = 0.0
-					remote_fist_active = false
-			elif full_fist_aiming:
-				var fist_time := float(_hand_fist_candidate_time.get(controller_id, 0.0)) + delta
-				_hand_fist_candidate_time[controller_id] = fist_time
-				if fist_time >= HAND_GRAB_HOLD_TIME:
-					remote_fist_active = _try_grab_aimed_joker(controller)
-					_hand_fist_states[controller_id] = remote_fist_active
+				# Keep holding through a single bad tracking frame; release only after
+				# the fist has really opened for a short, continuous interval.
+				if full_fist:
+					_hand_fist_release_time[controller_id] = 0.0
+				else:
+					var release_time := float(_hand_fist_release_time.get(controller_id, 0.0)) + delta
+					_hand_fist_release_time[controller_id] = release_time
+					if release_time >= REMOTE_JOKER_FIST_RELEASE_TIME:
+						# Opening the fist releases the remotely held Joker.
+						_hand_grip_dispatching = true
+						_on_button_released("grip_click", controller)
+						_hand_grip_dispatching = false
+						_hand_fist_states[controller_id] = false
+						_hand_fist_candidate_time[controller_id] = 0.0
+						_hand_fist_candidate_uid[controller_id] = -1
+						_hand_fist_candidate_lost_time[controller_id] = 0.0
+						_hand_fist_release_time[controller_id] = 0.0
+						remote_fist_active = false
 			else:
-				_hand_fist_candidate_time[controller_id] = 0.0
+				if not full_fist:
+					_hand_fist_candidate_time[controller_id] = 0.0
+					_hand_fist_candidate_uid[controller_id] = -1
+					_hand_fist_candidate_lost_time[controller_id] = 0.0
+				elif aimed_uid >= 0:
+					if candidate_uid != aimed_uid:
+						candidate_uid = aimed_uid
+						_hand_fist_candidate_uid[controller_id] = candidate_uid
+						_hand_fist_candidate_time[controller_id] = 0.0
+					_hand_fist_candidate_lost_time[controller_id] = 0.0
+					_hand_fist_candidate_time[controller_id] = float(_hand_fist_candidate_time.get(controller_id, 0.0)) + delta
+					full_fist_aiming = true
+				else:
+					if candidate_uid >= 0:
+						var lost_time := float(_hand_fist_candidate_lost_time.get(controller_id, 0.0)) + delta
+						_hand_fist_candidate_lost_time[controller_id] = lost_time
+						if lost_time <= REMOTE_JOKER_AIM_LOST_GRACE:
+							_hand_fist_candidate_time[controller_id] = float(_hand_fist_candidate_time.get(controller_id, 0.0)) + delta
+							full_fist_aiming = true
+						else:
+							_hand_fist_candidate_time[controller_id] = 0.0
+							_hand_fist_candidate_uid[controller_id] = -1
+							_hand_fist_candidate_lost_time[controller_id] = 0.0
+		else:
+			_hand_fist_candidate_time[controller_id] = 0.0
+			_hand_fist_candidate_uid[controller_id] = -1
+			_hand_fist_candidate_lost_time[controller_id] = 0.0
 
-		# While the pointing hand is making a full fist over a Joker, don't also
-		# send the ordinary grip event (which is reserved for the normal nearby grab).
+		if full_fist_aiming and candidate_uid >= 0 and float(_hand_fist_candidate_time.get(controller_id, 0.0)) >= REMOTE_JOKER_GRAB_HOLD_TIME:
+			remote_fist_active = _try_grab_aimed_joker(controller, candidate_uid)
+			_hand_fist_states[controller_id] = remote_fist_active
+			_hand_fist_release_time[controller_id] = 0.0
+			_hand_fist_candidate_time[controller_id] = 0.0
+			_hand_fist_candidate_uid[controller_id] = -1
+			_hand_fist_candidate_lost_time[controller_id] = 0.0
+
+		# While the pointing hand is confirming a remote Joker grab, don't also
+		# send the ordinary grip event (reserved for nearby cards and objects).
 		if full_fist_aiming or remote_fist_active:
 			if bool(_hand_grip_states.get(controller_id, false)):
 				_hand_grip_states[controller_id] = false

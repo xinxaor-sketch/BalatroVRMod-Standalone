@@ -17,7 +17,7 @@ var random_speed: Vector3
 func _ready() -> void:
 	initial_position = position
 
-	#no synchro in spac...
+	#no synchro in space...
 	phase = Vector3(
 		randf_range(0.0, TAU),
 		randf_range(0.0, TAU),
