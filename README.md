@@ -19,9 +19,6 @@ I use chatgpt to try to understand how godot work and help with the code.
 -begin the game in passtrough (or dark mode if passtrough not available). I make that because the game is laggy in the casino.
 
 
-What you can't actually do : You can't resize object. It's not very usefull, and you can always take the controller if you want to resize things.
-
-
 --
 
 Play [Balatro](https://www.playbalatro.com/) in virtual reality, standalone on a Meta Quest. Balatro runs on the headset itself (the **Balatro VR Host** app, built from your own copy of the game); a small mod (**BalatroVRBridge**) sends the whole game to a VR client built with Godot, which shows it around you in a virtual casino:
