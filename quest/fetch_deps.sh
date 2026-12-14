@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-GODOT_VER=4.7.2
+GODOT_VER=4.8
 TPL_DIR="$HOME/.local/share/godot/export_templates/$GODOT_VER.stable"
 VENDORS_VER=5.1.0-stable
 KEYSTORE="${BALATRO_VR_KEYSTORE:-$HOME/.local/share/godot/keystores/debug.keystore}"
