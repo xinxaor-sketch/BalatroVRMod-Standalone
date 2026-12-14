@@ -41,7 +41,7 @@ quest/build_client.sh
 python3 quest/host/build_host.py --balatro "<path>/Balatro.exe"
 ```
 
-- `fetch_deps.sh` downloads the Godot 4.7.2 Android export templates (~1.2 GB, only the Android parts are kept), the OpenXR vendors plugin into `client/addons/`, and creates a signing keystore at `~/.local/share/godot/keystores/debug.keystore` (or `$BALATRO_VR_KEYSTORE`). It skips what is already there.
+- `fetch_deps.sh` downloads the Godot 4.8 Android export templates (~1.2 GB, only the Android parts are kept), the OpenXR vendors plugin into `client/addons/`, and creates a signing keystore at `~/.local/share/godot/keystores/debug.keystore` (or `$BALATRO_VR_KEYSTORE`). It skips what is already there.
 - `build_client.sh` exports the VR client → `Release/BalatroInVR-Quest.apk`.
 - `build_host.py` reads your Steam `Balatro.exe` (Steam → right-click Balatro → Manage → Browse local files; on Linux e.g. `~/.local/share/Steam/steamapps/common/Balatro/Balatro.exe`), patches it for Android, adds the VR mod, downloads and compiles LÖVE 11.5 for Android (first run: ~10 min, later runs under a minute) → `Release/BalatroVRHost.apk`. It stops with an "anchor not found" message if your Balatro version differs from 1.0.1o.
 
@@ -61,7 +61,7 @@ adb install -r Release/BalatroVRHost.apk
 The build scripts are written for Linux; on Windows run them in WSL2 (Ubuntu) and follow Steps 2–4 there:
 
 1. In PowerShell: `wsl --install -d Ubuntu`, then open the Ubuntu terminal.
-2. Inside Ubuntu install the Linux tools: `sudo apt install openjdk-17-jdk git python3 curl unzip`, the Linux Godot 4.7.2 (as `godot` on your PATH) and the Android SDK command-line tools with the packages from Step 2. The editor settings file is `~/.config/godot/editor_settings-4.7.tres` inside Ubuntu.
+2. Inside Ubuntu install the Linux tools: `sudo apt install openjdk-17-jdk git python3 curl unzip`, the Linux Godot 4.8 (as `godot` on your PATH) and the Android SDK command-line tools with the packages from Step 2. The editor settings file is `~/.config/godot/editor_settings-4.7.tres` inside Ubuntu.
 3. Clone this repo inside the Ubuntu home folder (not under `/mnt/c`: much faster). Your `Balatro.exe` is reachable from Ubuntu, e.g. `/mnt/c/Program Files (x86)/Steam/steamapps/common/Balatro/Balatro.exe`.
 4. Build as in Step 3, **without** `--install`.
 5. Install from Windows (WSL can't see USB devices): get [platform-tools](https://developer.android.com/tools/releases/platform-tools) for Windows, then in PowerShell, from that folder:
