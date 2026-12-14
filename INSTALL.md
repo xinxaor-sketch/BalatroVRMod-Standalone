@@ -17,7 +17,7 @@ Everything runs on the headset, no PC while playing. Two apps are installed:
 
 | Tool | Version | Notes |
 |---|---|---|
-| [Godot](https://godotengine.org/download/archive/4.7.2-stable/) | **4.7.2** exactly | the `godot` command must be on your PATH |
+| [Godot](https://godotengine.org/download/archive/4.7.2-stable/) | **4.8** exactly | the `godot` command must be on your PATH |
 | JDK | **17** | e.g. `/usr/lib/jvm/java-17-openjdk` (newer JDKs break the Android builds) |
 | Android SDK | platform-tools, `platforms;android-34` and `android-36`, a recent `build-tools`, **`ndk;25.2.9519653`** | install with `sdkmanager`, e.g. `sdkmanager "platform-tools" "platforms;android-34" "platforms;android-36" "build-tools;35.0.0" "ndk;25.2.9519653"`; if a build asks for another component, install that one too |
 | `git`, `python3`, `curl`, `unzip`, `keytool`, `apksigner`, `adb` | any | `keytool` comes with the JDK, `apksigner` with the build-tools |
