@@ -255,10 +255,36 @@ show_when_tracked = true
 
 [node name="Left_hand" parent="XROrigin3D/XRNode3D/Node3D" unique_id=1009837627 instance=ExtResource("3_tbgi4")]
 
-[node name="XRHandModifier3D" type="XRHandModifier3D" parent="XROrigin3D/XRNode3D/Node3D/Left_hand/LeftHandHumanoid/Skeleton3D" parent_id_path=PackedInt32Array(1009837627, 1677055239) index="0" unique_id=2019510354]
+[node name="Skeleton3D" parent="XROrigin3D/XRNode3D/Node3D/Left_hand/LeftHandHumanoid" parent_id_path=PackedInt32Array(1009837627, 179494521) index="0" unique_id=1677055239]
+bones/0/skin_scale = Vector3(1, 1, 1)
+bones/1/skin_scale = Vector3(1, 1, 1)
+bones/2/skin_scale = Vector3(1, 1, 1)
+bones/3/skin_scale = Vector3(1, 1, 1)
+bones/4/skin_scale = Vector3(1, 1, 1)
+bones/5/skin_scale = Vector3(1, 1, 1)
+bones/6/skin_scale = Vector3(1, 1, 1)
+bones/7/skin_scale = Vector3(1, 1, 1)
+bones/8/skin_scale = Vector3(1, 1, 1)
+bones/9/skin_scale = Vector3(1, 1, 1)
+bones/10/skin_scale = Vector3(1, 1, 1)
+bones/11/skin_scale = Vector3(1, 1, 1)
+bones/12/skin_scale = Vector3(1, 1, 1)
+bones/13/skin_scale = Vector3(1, 1, 1)
+bones/14/skin_scale = Vector3(1, 1, 1)
+bones/15/skin_scale = Vector3(1, 1, 1)
+bones/16/skin_scale = Vector3(1, 1, 1)
+bones/17/skin_scale = Vector3(1, 1, 1)
+bones/18/skin_scale = Vector3(1, 1, 1)
+bones/19/skin_scale = Vector3(1, 1, 1)
+bones/20/skin_scale = Vector3(1, 1, 1)
+bones/21/skin_scale = Vector3(1, 1, 1)
+bones/22/skin_scale = Vector3(1, 1, 1)
+bones/23/skin_scale = Vector3(1, 1, 1)
+bones/24/skin_scale = Vector3(1, 1, 1)
 
-[node name="BoneAttachment3D" type="BoneAttachment3D" parent="XROrigin3D/XRNode3D/Node3D/Left_hand/LeftHandHumanoid/Skeleton3D" parent_id_path=PackedInt32Array(1009837627, 1677055239) index="3" unique_id=1216778483]
-transform = Transform3D(1.7881392e-07, -1.862645e-05, 0.99999994, -0.9999986, 0.0016674993, 2.6822087e-07, -0.001667559, -0.99999857, -1.8596647e-05, 3.8642522e-08, -1.8697472e-05, 0.027175574)
+[node name="XRHandModifier3D" type="XRHandModifier3D" parent="XROrigin3D/XRNode3D/Node3D/Left_hand/LeftHandHumanoid/Skeleton3D" index="0" unique_id=2019510354]
+
+[node name="BoneAttachment3D" type="BoneAttachment3D" parent="XROrigin3D/XRNode3D/Node3D/Left_hand/LeftHandHumanoid/Skeleton3D" index="3" unique_id=1216778483]
 bone_name = "LeftHand"
 bone_idx = 0
 
@@ -300,11 +326,37 @@ show_when_tracked = true
 
 [node name="Right_hand" parent="XROrigin3D/XRNode3D2/Node3D" unique_id=464677727 instance=ExtResource("4_jyhfs")]
 
-[node name="XRHandModifier3D" type="XRHandModifier3D" parent="XROrigin3D/XRNode3D2/Node3D/Right_hand/RightHandHumanoid/Skeleton3D" parent_id_path=PackedInt32Array(464677727, 133021023) index="1" unique_id=320636089]
+[node name="Skeleton3D" parent="XROrigin3D/XRNode3D2/Node3D/Right_hand/RightHandHumanoid" parent_id_path=PackedInt32Array(464677727, 568561819) index="0" unique_id=133021023]
+bones/0/skin_scale = Vector3(1, 1, 1)
+bones/1/skin_scale = Vector3(1, 1, 1)
+bones/2/skin_scale = Vector3(1, 1, 1)
+bones/3/skin_scale = Vector3(1, 1, 1)
+bones/4/skin_scale = Vector3(1, 1, 1)
+bones/5/skin_scale = Vector3(1, 1, 1)
+bones/6/skin_scale = Vector3(1, 1, 1)
+bones/7/skin_scale = Vector3(1, 1, 1)
+bones/8/skin_scale = Vector3(1, 1, 1)
+bones/9/skin_scale = Vector3(1, 1, 1)
+bones/10/skin_scale = Vector3(1, 1, 1)
+bones/11/skin_scale = Vector3(1, 1, 1)
+bones/12/skin_scale = Vector3(1, 1, 1)
+bones/13/skin_scale = Vector3(1, 1, 1)
+bones/14/skin_scale = Vector3(1, 1, 1)
+bones/15/skin_scale = Vector3(1, 1, 1)
+bones/16/skin_scale = Vector3(1, 1, 1)
+bones/17/skin_scale = Vector3(1, 1, 1)
+bones/18/skin_scale = Vector3(1, 1, 1)
+bones/19/skin_scale = Vector3(1, 1, 1)
+bones/20/skin_scale = Vector3(1, 1, 1)
+bones/21/skin_scale = Vector3(1, 1, 1)
+bones/22/skin_scale = Vector3(1, 1, 1)
+bones/23/skin_scale = Vector3(1, 1, 1)
+bones/24/skin_scale = Vector3(1, 1, 1)
+
+[node name="XRHandModifier3D" type="XRHandModifier3D" parent="XROrigin3D/XRNode3D2/Node3D/Right_hand/RightHandHumanoid/Skeleton3D" index="1" unique_id=320636089]
 hand_tracker = &"/user/hand_tracker/right"
 
-[node name="BoneAttachment3D" type="BoneAttachment3D" parent="XROrigin3D/XRNode3D2/Node3D/Right_hand/RightHandHumanoid/Skeleton3D" parent_id_path=PackedInt32Array(464677727, 133021023) index="2" unique_id=1266642165]
-transform = Transform3D(1.7881392e-07, 1.862645e-05, -0.99999994, 0.9999986, 0.0016674993, 2.6822087e-07, 0.001667559, -0.99999857, -1.8596647e-05, -3.8642522e-08, -1.8697472e-05, 0.027175574)
+[node name="BoneAttachment3D" type="BoneAttachment3D" parent="XROrigin3D/XRNode3D2/Node3D/Right_hand/RightHandHumanoid/Skeleton3D" index="2" unique_id=1266642165]
 bone_name = "RightHand"
 bone_idx = 0
 

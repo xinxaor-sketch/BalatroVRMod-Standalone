@@ -84,20 +84,27 @@ func _build(layers: Array, size: Vector2, round: bool, power: float) -> void:
 
 
 func _settle(delta: float) -> void:
+	var all_resting := true
 	for s in _shards:
 		if s.get("rest", false):
 			continue
+		all_resting = false
+
 		var n: Node3D = s["node"]
 		var v: Vector3 = s["vel"]
 		v += global_basis.inverse() * Vector3(0, -GRAVITY, 0) * delta
 		s["vel"] = v
 		n.position += v * delta
 		n.rotation += s["spin"] * delta
-		if n.global_position.y <= _rest_y: # down on the table: lying flat, glinting
+		if n.global_position.y <= _rest_y:
 			var yaw := randf() * TAU
-			n.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, -PI * 0.5),
-				Vector3(n.global_position.x, _rest_y, n.global_position.z))
+			n.global_transform = Transform3D(
+				Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, -PI * 0.5),
+				Vector3(n.global_position.x, _rest_y, n.global_position.z)
+			)
 			s["rest"] = true
+	if all_resting:
+		set_process(false)
 
 
 ## One shard: its outline in the card plane, UVs from the picture, both sides.

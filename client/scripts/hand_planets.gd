@@ -59,11 +59,14 @@ void fragment() {
 	vec3 c = col_a;
 	float rough = 0.85;
 	if (kind < 0.5) { // rocky, cratered
-		float h = fbm(q * 3.0);
-		float craters = smoothstep(0.62, 0.7, fbm(q * 7.0 + 4.0)) - smoothstep(0.7, 0.76, fbm(q * 7.0 + 4.0)) * 0.6;
-		c = mix(col_b, col_a, h);
-		c = mix(c, col_c, smoothstep(0.6, 0.75, fbm(q * 2.0 + 11.0)) * 0.6);
-		c *= 1.0 - craters * 0.35;
+	float h = fbm(q * 3.0);
+	float crater_noise = fbm(q * 7.0 + 4.0);
+	float detail = fbm(q * 2.0 + 11.0);
+	float craters = smoothstep(0.62, 0.7, crater_noise)
+		- smoothstep(0.7, 0.76, crater_noise) * 0.6;
+	c = mix(col_b, col_a, h);
+	c = mix(c, col_c, smoothstep(0.6, 0.75, detail) * 0.6);
+	c *= 1.0 - craters * 0.35;
 	} else if (kind < 1.5) { // earth
 		float h = fbm(q * 2.2);
 		float land = smoothstep(0.5, 0.53, h);
@@ -134,14 +137,14 @@ func _trail(p: Dictionary) -> void:
 	if t == null and trails:
 		t = CPUParticles3D.new()
 		t.name = "Trail"
-		t.amount = 60
-		t.lifetime = 2.5
+		t.amount = 24
+		t.lifetime = 1.8
 		t.local_coords = false # (left behind in the room while the planet moves on)
 		t.gravity = Vector3.ZERO
 		t.initial_velocity_min = 0.0
 		t.initial_velocity_max = 0.01
 		t.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-		t.emission_sphere_radius = 0.04
+		t.emission_sphere_radius = 0.03
 		var dot := SphereMesh.new()
 		dot.radius = 0.012
 		dot.height = 0.024
@@ -218,6 +221,10 @@ func set_levels(levels: Array) -> void:
 			p["level"] = level
 			p["grow"] = 0.0 # pop when it levels up
 		p["name"] = name
+		var display_size := minf(planet_size(level), 0.30)
+		if float(p.get("display_size", -1.0)) != display_size:
+			p["display_size"] = display_size
+			(p["label"] as Label3D).position = Vector3(0, -display_size * 0.5 - 0.06, 0)
 		if h.has("chips") and h.has("mult"):
 			p["chips"] = h["chips"]
 			p["mult"] = h["mult"]
@@ -255,8 +262,8 @@ func _make_planet(hand: String) -> Dictionary:
 	var sphere := SphereMesh.new()
 	sphere.radius = 0.5
 	sphere.height = 1.0
-	sphere.radial_segments = 48
-	sphere.rings = 24
+	sphere.radial_segments = 32
+	sphere.rings = 16
 	body.mesh = sphere
 	var mat := ShaderMaterial.new()
 	mat.shader = _shader
@@ -275,8 +282,8 @@ func _make_planet(hand: String) -> Dictionary:
 		var torus := TorusMesh.new()
 		torus.inner_radius = 0.7
 		torus.outer_radius = 1.1
-		torus.rings = 48
-		torus.ring_segments = 4
+		torus.rings = 32
+		torus.ring_segments = 3
 		ring.mesh = torus
 		ring.scale = Vector3(1, 0.04, 1)
 		var rm := StandardMaterial3D.new()
@@ -303,12 +310,13 @@ func _process(delta: float) -> void:
 	_height_k = move_toward(_height_k, 0.5 if halved else 1.0, delta * 0.4)
 	_arm_k = move_toward(_arm_k, 1.0 if arm else 0.0, delta * 0.4)
 	for p in _planets.values():
-		var size := planet_size(int(p["level"]))
-		p["grow"] = minf(float(p["grow"]) + delta * 1.5, 1.0)
-		var g: float = p["grow"]
-		var pop := 1.0 + 0.5 * sin(g * PI) * (1.0 - g) * 2.0 # swells up for a moment when it levels up
+		var g: float = float(p["grow"])
+		if g < 1.0:
+			g = minf(g + delta * 1.5, 1.0)
+			p["grow"] = g
+		var pop := 1.0 + sin(g * PI) * (1.0 - g)
 		var body: MeshInstance3D = p["body"]
-		body.scale = Vector3.ONE * size * pop
+		body.scale = Vector3.ONE * float(p["display_size"]) * pop
 		body.rotate_object_local(Vector3.UP, delta * 0.15)
 		var slot: float = p["slot"]
 		# glide to a new spot when planets join (a new one starts right at its spot)
@@ -316,4 +324,3 @@ func _process(delta: float) -> void:
 		var a: float = p["at"] + _time * SPEED # all planets circle the room together, keeping their distance
 		var node: Node3D = p["node"]
 		node.position = Vector3(cos(a) * ORBIT_RADIUS, lerpf(ORBIT_HEIGHT * 0.5 - HALVED_DROP, ORBIT_HEIGHT, (_height_k - 0.5) * 2.0) - ARM_DROP * _arm_k + 0.1 * sin(_time * 0.3 + slot * 3.0), sin(a) * ORBIT_RADIUS)
-		(p["label"] as Label3D).position = Vector3(0, -size * 0.5 - 0.06, 0)
