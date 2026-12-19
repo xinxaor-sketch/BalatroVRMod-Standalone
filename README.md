@@ -16,6 +16,11 @@ I use chatgpt to try to understand how godot work and help with the code.
 
 -change the overlay to better fit the hand tracking
 
+-add some QOL things : Number of hands played per type added to the board, the name of the last tarot/planet card played is also displayed.
+
+-For performance reasons, planets had their geometry and maximum magnification reduced (which made the game unplayable with a large number of large planets)
+
+
 -begin the game in passtrough (or dark mode if passtrough not available). I make that because the game is laggy in the casino.
 
 
