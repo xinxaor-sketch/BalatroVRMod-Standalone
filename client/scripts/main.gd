@@ -819,6 +819,12 @@ func _apply_state(state: Dictionary) -> void:
 	var run_blinds = state.get("run_blinds") if in_run and not _solo_active() else null
 	var show_run_panels := in_run and not _solo_active() and (sname != "BLIND_SELECT" or _calibrating)
 	var poker_hands: Array = state.get("poker_hands", [])
+	# a new run: the game's round counter only grows during a run, so a lower value than at the last
+	# medal means the run was restarted (the medals stay for the whole run otherwise)
+	if in_run and _run_info != null and int(state.get("round", {}).get("round", 0)) < _run_info.last_medal_round():
+		_run_info.clear_medals()
+	if not in_run and _run_info != null:
+		_run_info.clear_medals() # (the run is over / not started: the medals of its bosses go)
 	_run_info.visible = show_run_panels and ((run_blinds is Array and not (run_blinds as Array).is_empty()) or not poker_hands.is_empty())
 	if run_blinds is Array and not (run_blinds as Array).is_empty():
 		_run_info.set_data(run_blinds, int(state.get("round", {}).get("ante", 0)))
@@ -2689,6 +2695,8 @@ func _animate_pointer_feedback(delta: float) -> void:
 
 func _update_pointer(target: Dictionary, delta: float) -> void:
 	var id: int = target.get("id", -1)
+	if _run_info != null and is_instance_valid(_run_info): # a boss medal under the beam shows its card
+		_run_info.medal_hover(id if target.get("kind", "") == "boss_medal" else -1)
 	if id != _hover_id:
 		_reticle_juice = 1.0
 		if _hover_sent:
@@ -7202,6 +7210,8 @@ func _apply_table_fun(state: Dictionary, in_run: bool) -> void:
 			if _round_blind.get("sprite") is Dictionary: # (the trophy shows the last boss beaten)
 				_ach.set_extra("boss_slayer", _round_blind["sprite"])
 			_ach.add("boss_slayer")
+			if _run_info != null: # a medal for the boss, on the rail above the Run Info board
+				_run_info.add_medal(_round_blind, int(state.get("round", {}).get("round", 0)))
 		if _vr and not state.get("solatro", false):
 			_blind_won_extras()
 	elif not in_run or name in ["GAME_OVER", "SHOP", "BLIND_SELECT"]:
