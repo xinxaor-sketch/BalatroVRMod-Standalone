@@ -823,13 +823,20 @@ func _apply_state(state: Dictionary) -> void:
 	# medal means the run was restarted (the medals stay for the whole run otherwise)
 	if in_run and _run_info != null and int(state.get("round", {}).get("round", 0)) < _run_info.last_medal_round():
 		_run_info.clear_medals()
-	if not in_run and _run_info != null:
+	if (not in_run or sname == "GAME_OVER") and _run_info != null:
 		_run_info.clear_medals() # (the run is over / not started: the medals of its bosses go)
 	_run_info.visible = show_run_panels and ((run_blinds is Array and not (run_blinds as Array).is_empty()) or not poker_hands.is_empty())
 	if run_blinds is Array and not (run_blinds as Array).is_empty():
 		_run_info.set_data(run_blinds, int(state.get("round", {}).get("ante", 0)))
 	if show_run_panels:
 		_run_info.set_poker_data(poker_hands)
+	if _run_info != null: # the vouchers of the run, tucked at the board's side (none outside a run / after a game over)
+		var run_vouchers: Array = []
+		if in_run and not _solo_active() and sname != "GAME_OVER":
+			var sent = state.get("vouchers", [])
+			if sent is Array:
+				run_vouchers = sent
+		_run_info.set_vouchers(run_vouchers)
 	if not _tower_last.is_empty():
 		_score_tower.set_score(_tower_last[0], _tower_last[1])
 		if _casino != null and _casino._boss_room != null and _tower_last[1] > 0.0: # (Violet Vessel's chalice)
@@ -2697,6 +2704,7 @@ func _update_pointer(target: Dictionary, delta: float) -> void:
 	var id: int = target.get("id", -1)
 	if _run_info != null and is_instance_valid(_run_info): # a boss medal under the beam shows its card
 		_run_info.medal_hover(id if target.get("kind", "") == "boss_medal" else -1)
+		_run_info.voucher_hover(id if target.get("kind", "") == "voucher" else -1)
 	if id != _hover_id:
 		_reticle_juice = 1.0
 		if _hover_sent:
@@ -2832,6 +2840,8 @@ func _press_target(target: Dictionary) -> void:
 	elif target.get("kind", "") == "shopbuy" and _counter != null:
 		_gesture = "button"
 		_counter_result(_counter.press_buy(id), null)
+	elif target.get("kind", "") == "boss_medal" or target.get("kind", "") == "voucher":
+		pass # (a boss medal / a voucher on the Run Info board only shows its card while the beam rests on it)
 	else:
 		_click(id)
 

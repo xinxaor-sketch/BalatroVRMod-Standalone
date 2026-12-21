@@ -8,6 +8,14 @@ const MEDAL_ID_BASE := 910000        # target ids of the boss medals (kind "boss
 const MEDAL_SIZE := 0.056
 const MEDAL_GAP := 0.012
 const MAX_MEDALS := 12
+const VOUCHER_ID_BASE := 920000      # target ids of the vouchers on the board's side (kind "voucher")
+const MAX_VOUCHERS := 32
+const VOUCHER_W := 0.098             # a voucher lies on its side: the card's height is its width here
+const VOUCHER_H := 0.073
+const VOUCHER_PEEK := 0.034          # how much of it shows beside the board
+const VOUCHER_OUT := 0.045           # how much further it slides out when the laser is on it
+const VOUCHER_LIFT := 0.0035         # and how much it comes forward then (over the ones next to it)
+const VOUCHER_TIP_W := 0.30
 ## The game's Run Info (its "Blinds" page) as a board of its own that stays up during the run: the
 ## ante's Small Blind, Big Blind and boss side by side, each with its state (Current / Upcoming /
 ## Defeated / Skipped), the score it needs, its reward, the boss rule and the tag for skipping it.
@@ -91,6 +99,7 @@ func _ready() -> void:
 	menu_body.add_child(menu_shape)
 	add_child(menu_body)
 	_build_medal_holder()
+	_build_voucher_holder()
 	_apply_page_visibility()
 
 
@@ -104,6 +113,18 @@ var _medal_tip_desc: Label3D
 var _medal_pivots: Array = []        # one Node3D per medal: it turns a little on itself
 var _medal_time := 0.0
 var _medal_tip_idx := -1
+var _voucher_root: Node3D            # the vouchers of the run, lying half hidden behind the board's left side
+var _vouchers: Array = []            # one Dictionary per voucher: key, name, text, sprite
+var _voucher_sig := ""
+var _voucher_faces := []             # [Node3D art, sprite ref, size, placeholder plate]
+var _voucher_sliders: Array = []     # one Node3D per voucher: it slides out of the board
+var _voucher_base: Array = []        # where each rests (Vector3)
+var _voucher_out: Array = []         # how far out each is now (0 = tucked in, 1 = fully out)
+var _voucher_hover := -1
+var _voucher_tip: Node3D             # the card that tells what the voucher does
+var _voucher_tip_bg: MeshInstance3D
+var _voucher_tip_name: Label3D
+var _voucher_tip_desc: Label3D
 var _poker_page
 var _page_poker := false
 var _toggle_label: Label3D
@@ -128,6 +149,7 @@ func set_data(blinds: Array, ante: int) -> void:
 			mat = CardArt.material(sprite.get("atlas"), sprite.get("pos"))
 		CardArt.apply_layers(f[0], [mat] if mat != null else [], f[2], 0.0, 0.0004, 1)
 	_refresh_medal_art()
+	_refresh_voucher_art()
 
 
 ## Whether a hand is at the board (to grip it).
@@ -220,13 +242,22 @@ func last_medal_round() -> int:
 
 
 func _process(delta: float) -> void:
-	if _medal_pivots.is_empty():
-		return
-	_medal_time += delta
-	for i in _medal_pivots.size():
-		var pv = _medal_pivots[i]
-		if is_instance_valid(pv):
-			(pv as Node3D).rotation.y = sin(_medal_time * 1.1 + i * 0.9) * 0.5 # about 30 degrees each way
+	if not _medal_pivots.is_empty():
+		_medal_time += delta
+		for i in _medal_pivots.size():
+			var pv = _medal_pivots[i]
+			if is_instance_valid(pv):
+				(pv as Node3D).rotation.y = sin(_medal_time * 1.1 + i * 0.9) * 0.5 # about 30 degrees each way
+	if not _voucher_sliders.is_empty():
+		var k := 1.0 - exp(-delta * 14.0)
+		for i in _voucher_sliders.size():
+			var sl = _voucher_sliders[i]
+			if not is_instance_valid(sl):
+				continue
+			_voucher_out[i] = lerpf(float(_voucher_out[i]), 1.0 if i == _voucher_hover else 0.0, k)
+			var base: Vector3 = _voucher_base[i]
+			var t := float(_voucher_out[i])
+			(sl as Node3D).position = Vector3(base.x - VOUCHER_OUT * t, base.y, base.z + VOUCHER_LIFT * t)
 
 
 func _build_medal_holder() -> void:
@@ -338,6 +369,127 @@ func medal_hover(target_id: int) -> void:
 	_medal_tip.position = Vector3(clampf(base.x, -W * 0.5 + 0.14, W * 0.5 - 0.14), bottom + h * 0.5, 0.02)
 	_medal_tip_desc.position = Vector3(0, 0, 0.004)
 	_medal_tip.visible = true
+
+
+## ---- Vouchers of the run ----------------------------------------------------------------------
+## Every voucher redeemed in this run lies on its side against the board's left edge, half hidden
+## behind it. Point the laser at one: it slides out a little and a card tells what it does.
+
+## The vouchers from the mod (state "vouchers": key, name, text, sprite). An empty list clears them
+## (a game over, a new run).
+func set_vouchers(list: Array) -> void:
+	if _voucher_root == null:
+		return
+	var sig := JSON.stringify(list)
+	if sig != _voucher_sig:
+		_voucher_sig = sig
+		_vouchers = list.slice(0, MAX_VOUCHERS)
+		_rebuild_vouchers()
+	_refresh_voucher_art()
+
+
+func _build_voucher_holder() -> void:
+	_voucher_root = Node3D.new()
+	_voucher_root.name = "RunVouchers"
+	add_child(_voucher_root)
+	_voucher_tip = Node3D.new()
+	_voucher_tip.name = "VoucherTip"
+	_voucher_tip.visible = false
+	add_child(_voucher_tip)
+	_voucher_tip_bg = _box(Vector3(VOUCHER_TIP_W, 0.06, 0.004), Vector3.ZERO, _mat(Color(0.1, 0.12, 0.14), 0.8), _voucher_tip)
+	_voucher_tip_name = _label(_voucher_tip, "", 40, GOLD, Vector3.ZERO)
+	_voucher_tip_desc = _label(_voucher_tip, "", 34, Color(1, 1, 1, 0.95), Vector3.ZERO, VOUCHER_TIP_W - 0.02)
+	_voucher_tip_desc.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+
+
+## Where voucher i (of n) rests: stacked down the board's left side, the first at the top. When they
+## do not all fit they overlap, each one over the one above it.
+func _voucher_rest(i: int, n: int) -> Vector3:
+	var step := minf(VOUCHER_H + 0.004, (H - VOUCHER_H) / maxf(float(n - 1), 1.0))
+	var x := -(W * 0.5 + 0.01) - VOUCHER_PEEK + VOUCHER_W * 0.5 # the frame's outer edge, minus what peeks out
+	return Vector3(x, ((n - 1) * 0.5 - i) * step, -0.007 + i * 0.00008) # (behind the frame's front face)
+
+
+func _rebuild_vouchers() -> void:
+	for c in _voucher_root.get_children():
+		c.queue_free()
+	_voucher_faces.clear()
+	_voucher_sliders.clear()
+	_voucher_base.clear()
+	_voucher_out.clear()
+	_voucher_hover = -1
+	_voucher_tip.visible = false
+	var n := _vouchers.size()
+	for i in n:
+		var v: Dictionary = _vouchers[i] if _vouchers[i] is Dictionary else {}
+		var rest := _voucher_rest(i, n)
+		var step := minf(VOUCHER_H + 0.004, (H - VOUCHER_H) / maxf(float(n - 1), 1.0))
+		var slider := Node3D.new()
+		slider.name = "Voucher%d" % i
+		slider.position = rest
+		_voucher_root.add_child(slider)
+		var face := Node3D.new() # the card's art, turned onto its side
+		face.rotation_degrees.z = 90.0
+		slider.add_child(face)
+		var plate := _box(Vector3(VOUCHER_W, VOUCHER_H, 0.002), Vector3(0, 0, -0.0015), _mat(Color(0.82, 0.74, 0.55), 0.7), slider)
+		_voucher_faces.append([face, v.get("sprite"), Vector2(VOUCHER_H, VOUCHER_W), plate])
+		# the body the laser stops on: the strip of the card that shows (main.gd shows the card on hover)
+		var body := StaticBody3D.new()
+		body.name = "VoucherBody%d" % i
+		body.set_meta("target_id", VOUCHER_ID_BASE + i)
+		body.set_meta("kind", "voucher")
+		var shape := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = Vector3(VOUCHER_W, clampf(step, 0.012, VOUCHER_H), 0.02)
+		shape.shape = bs
+		body.add_child(shape)
+		slider.add_child(body)
+		_voucher_sliders.append(slider)
+		_voucher_base.append(rest)
+		_voucher_out.append(0.0)
+	_refresh_voucher_art()
+
+
+func _refresh_voucher_art() -> void:
+	for f in _voucher_faces:
+		var sprite = f[1]
+		var mat: StandardMaterial3D = null
+		if sprite is Dictionary:
+			mat = CardArt.material(sprite.get("atlas"), sprite.get("pos"))
+		CardArt.apply_layers(f[0], [mat] if mat != null else [], f[2], 0.0, 0.0004, 1)
+		if is_instance_valid(f[3]):
+			(f[3] as MeshInstance3D).visible = mat == null # (a plain plate until the picture has arrived)
+
+
+## The laser rests on a voucher (target id) or on nothing / something else (-1): that one slides out
+## and its card shows; the others stay tucked in.
+func voucher_hover(target_id: int) -> void:
+	var idx := target_id - VOUCHER_ID_BASE if target_id >= VOUCHER_ID_BASE and target_id < VOUCHER_ID_BASE + MAX_VOUCHERS else -1
+	if idx >= _vouchers.size():
+		idx = -1
+	if idx == _voucher_hover:
+		return
+	_voucher_hover = idx
+	if idx < 0:
+		_voucher_tip.visible = false
+		return
+	var v: Dictionary = _vouchers[idx] if _vouchers[idx] is Dictionary else {}
+	var desc := str(v.get("text", "")).replace("\n", " ").strip_edges()
+	if desc == "":
+		desc = "..."
+	_voucher_tip_name.text = str(v.get("name", ""))
+	_voucher_tip_desc.text = desc
+	var lines := ceilf(desc.length() / 32.0)
+	var h := 0.046 + 0.0175 * lines
+	(_voucher_tip_bg.mesh as BoxMesh).size = Vector3(VOUCHER_TIP_W, h, 0.004)
+	var rest: Vector3 = _voucher_base[idx]
+	# to the left of the voucher once it is fully out
+	var x := rest.x - VOUCHER_OUT - VOUCHER_W * 0.5 - 0.012 - VOUCHER_TIP_W * 0.5
+	var y := clampf(rest.y, -H * 0.5 + h * 0.5, H * 0.5 - h * 0.5)
+	_voucher_tip.position = Vector3(x, y, 0.02)
+	_voucher_tip_name.position = Vector3(0, h * 0.5 - 0.017, 0.004)
+	_voucher_tip_desc.position = Vector3(0, h * 0.5 - 0.034, 0.004)
+	_voucher_tip.visible = true
 
 
 func _build(ante: int) -> void:

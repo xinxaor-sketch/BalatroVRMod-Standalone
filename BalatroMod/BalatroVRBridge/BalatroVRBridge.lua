@@ -1410,6 +1410,51 @@ local function run_blinds(in_run)
     return out
 end
 
+-- The vouchers redeemed in this run (bought in the shop, from a Voucher tag, a deck's own ...): VR tucks
+-- them at the side of the Run Info board. In the game's own order (its Run Info lists them like this);
+-- none outside a run or after a game over. Built again only when the set changes. The text is what the
+-- game's card tooltip says; it needs a Card for the numbers in it (Clearance Sale's discount ...), so a
+-- Card is made for each voucher then and taken away again right after (counters put back).
+local function used_vouchers(in_run)
+    local used = in_run and G.GAME and G.GAME.used_vouchers
+    local pool = G.P_CENTER_POOLS and G.P_CENTER_POOLS.Voucher
+    if type(used) ~= "table" or type(pool) ~= "table" then return arr() end
+    local centers, keys = {}, {}
+    for _, center in ipairs(pool) do
+        if used[center.key] then
+            centers[#centers + 1] = center
+            keys[#keys + 1] = center.key
+        end
+    end
+    local sig = table.concat(keys, "|")
+    if VR.vouchers and VR.vouchers_sig == sig then return VR.vouchers end
+    local out = arr()
+    for _, center in ipairs(centers) do
+        local ok_name, name = pcall(localize, { type = "name_text", set = "Voucher", key = center.key })
+        local sort_id = G.sort_id
+        local used_jokers = G.GAME.used_jokers
+        local was_used = type(used_jokers) == "table" and used_jokers[center.key] or nil
+        local card
+        local ok, text = pcall(function()
+            card = Card(0, 0, G.CARD_W, G.CARD_H, nil, center,
+                { bypass_discovery_center = true, bypass_discovery_ui = true, bypass_lock = true })
+            local tab = card:generate_UIBox_ability_table()
+            return loc_lines(tab and tab.main or {})
+        end)
+        if card then pcall(function() card:remove() end) end
+        G.sort_id = sort_id
+        if type(used_jokers) == "table" then used_jokers[center.key] = was_used end
+        out[#out + 1] = {
+            key = center.key,
+            name = (ok_name and name) and tostring(name) or tostring(center.key),
+            text = (ok and text) and tostring(text) or "",
+            sprite = sprite_ref(center.atlas or "Voucher", center.pos),
+        }
+    end
+    VR.vouchers_sig, VR.vouchers = sig, out
+    return out
+end
+
 local function build_state()
     local game = G.GAME or {}
     local in_run = G.STAGE == G.STAGES.RUN
@@ -1496,6 +1541,11 @@ local function build_state()
         poker_hands = poker_hand_stats(in_run),
         -- the Run Info's blinds: VR shows them on a board of its own all through the run
         run_blinds = (function() local ok, r = pcall(run_blinds, in_run); return ok and r or nil end)(),
+        -- the vouchers redeemed in this run (VR keeps them at the side of that board)
+        vouchers = (function()
+            local ok, v = pcall(used_vouchers, in_run and G.STATE ~= G.STATES.GAME_OVER)
+            return ok and v or arr()
+        end)(),
         consumables = consumable_state(in_run),
         shop_open = G.STATE == G.STATES.SHOP,
         reroll_cost = num(cr.reroll_cost),
