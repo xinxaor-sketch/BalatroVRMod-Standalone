@@ -3,6 +3,10 @@
 Android and with the BalatroVRBridge mod injected, packed into love-android 11.5a.
 
 Usage: python3 quest/host/build_host.py --balatro <path/to/Balatro.exe> [--install]
+       python3 quest/host/build_host.py --generic [--install]
+
+--generic builds an APK with no game files: the user picks Balatro.exe on the headset
+(ImportActivity + GameImporter.java, which mirrors patch_game(): keep them in sync).
 """
 import argparse
 import glob
@@ -133,6 +137,7 @@ def la_edit(rel, fn):
 
 
 def patch_love_android(files):
+    """files is None for the generic build."""
     def props(t):
         t = patch_re(t, r"^app\.name_byte_array=.*$", "app.name=Balatro VR Host", "gradle.properties", re.M)
         t = patch(t, "app.application_id=org.love2d.android", f"app.application_id={HOST_PKG}", name="gradle.properties")
@@ -201,9 +206,50 @@ def patch_love_android(files):
 
     assets = os.path.join(LOVE_ANDROID, "app/src/embed/assets")
     os.makedirs(assets, exist_ok=True)
+    if files is None:
+        patch_generic(assets)
+        return
     with zipfile.ZipFile(os.path.join(assets, "game.love"), "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in files.items():
             z.writestr(name, data)
+
+
+def patch_generic(assets):
+    # a game.love left by an earlier --balatro build survives "git clean" if ignored: remove it
+    stale = os.path.join(assets, "game.love")
+    if os.path.exists(stale):
+        os.remove(stale)
+    shutil.copy(BRIDGE, os.path.join(assets, "BalatroVRBridge.lua"))
+
+    # load the imported game.love instead of the asset; it is still copied to the same cache
+    # path as before, so LÖVE's save directory does not change
+    found = glob.glob(os.path.join(LOVE_ANDROID, "**", "org", "love2d", "android", "GameActivity.java"),
+                      recursive=True)
+    if len(found) != 1:
+        die(f"expected exactly one GameActivity.java, found: {found}")
+    la_edit(found[0], lambda t: patch(
+        t, 'InputStream gameStream = assetManager.open("game.love");',
+        'File imported = new File(getFilesDir(), "game.love");\n'
+        '            InputStream gameStream = imported.exists()\n'
+        '                    ? new java.io.FileInputStream(imported) : assetManager.open("game.love");',
+        name="GameActivity.java"))
+
+    # the library icon opens ImportActivity, which then starts HostActivity
+    def manifest(t):
+        t = patch_re(t, r'[ \t]*<intent-filter>\s*<action android:name="android\.intent\.action\.MAIN" />'
+                        r'.*?</intent-filter>\n', "", "AndroidManifest.xml", re.S)
+        activity = (
+            f'    <activity android:name="{HOST_PKG}.ImportActivity" android:exported="true"'
+            ' android:excludeFromRecents="true" android:taskAffinity="">\n'
+            '        <intent-filter>\n'
+            '            <action android:name="android.intent.action.MAIN" />\n'
+            '            <category android:name="android.intent.category.LAUNCHER" />\n'
+            '        </intent-filter>\n'
+            '    </activity>\n'
+        )
+        return patch(t, "</application>", activity + "</application>", name="AndroidManifest.xml")
+
+    la_edit("app/src/main/AndroidManifest.xml", manifest)
 
 
 def jdk17():
@@ -233,7 +279,7 @@ def build():
     return apks[0], env["ANDROID_HOME"]
 
 
-def sign(unsigned, android_home):
+def sign(unsigned, android_home, out):
     keystore = os.environ.get("BALATRO_VR_KEYSTORE") or os.path.expanduser("~/.local/share/godot/keystores/debug.keystore")
     apksigner = shutil.which("apksigner")
     if not apksigner:
@@ -241,26 +287,37 @@ def sign(unsigned, android_home):
         if not cands:
             die("apksigner not found")
         apksigner = cands[-1]
-    os.makedirs(os.path.dirname(OUT_APK), exist_ok=True)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
     subprocess.run([apksigner, "sign", "--ks", keystore, "--ks-key-alias", "androiddebugkey",
-                    "--ks-pass", "pass:android", "--key-pass", "pass:android", "--out", OUT_APK, unsigned], check=True)
+                    "--ks-pass", "pass:android", "--key-pass", "pass:android", "--out", out, unsigned], check=True)
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--balatro", required=True, help="path to Steam's Balatro.exe")
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--balatro", help="path to Steam's Balatro.exe")
+    source.add_argument("--generic", action="store_true", help="no game files: import on the headset")
     ap.add_argument("--install", action="store_true", help="adb install the result")
     args = ap.parse_args()
 
-    files = read_game(args.balatro)
-    patch_game(files)
+    files = None
+    out = OUT_APK
+    if args.generic:
+        out = OUT_APK.replace(".apk", "-generic.apk")
+    else:
+        files = read_game(args.balatro)
+        patch_game(files)
     prepare_love_android()
     patch_love_android(files)
     unsigned, android_home = build()
-    sign(unsigned, android_home)
-    print("built", OUT_APK)
+    if args.generic:
+        with zipfile.ZipFile(unsigned) as z:
+            if "assets/game.love" in z.namelist():
+                die("generic APK still contains assets/game.love: do not distribute it")
+    sign(unsigned, android_home, out)
+    print("built", out)
     if args.install:
-        subprocess.run(["adb", "install", "-r", OUT_APK], check=True)
+        subprocess.run(["adb", "install", "-r", out], check=True)
 
 
 if __name__ == "__main__":
