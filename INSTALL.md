@@ -38,7 +38,7 @@ If you can't select the file, copy it to `Android/data/io.github.balaurent.balat
 
 ## Step 5: Play
 
-1. Put on the headset and turn on both controllers (the VR app refuses to start without them).
+1. Put on the headset.
 2. After the import the game starts by itself. Next time, choose **Unknown sources** and open **Balatro VR Host**.
 3. Balatro starts in the background and brings up **Balatro in VR** by itself. After a few seconds the game appears around you, with the card table in the middle of the casino.
 4. Sitting somewhere else? Press **Recenter** in the VR menu (≡): the table and the room come to you.
