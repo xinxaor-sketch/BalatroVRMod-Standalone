@@ -2,8 +2,10 @@ class_name RunInfoBoard
 extends Node3D
 
 const PokerHandsBoardScript = preload("res://scripts/poker_hands_board.gd")
+const DeckPageScript = preload("res://scripts/deck_page.gd")
 const PAGE_TOGGLE_ID := 900001
 const WRIST_MENU_TOGGLE_ID := 900002
+const DECK_PAGE_TOGGLE_ID := 900003   # the third side button: the deck page (remaining cards / full deck)
 const MEDAL_ID_BASE := 910000        # target ids of the boss medals (kind "boss_medal"), one per medal
 const MEDAL_SIZE := 0.056
 const MEDAL_GAP := 0.012
@@ -59,6 +61,11 @@ func _ready() -> void:
 	poker.name = "PokerHandsPage"
 	add_child(poker)
 	_poker_page = poker
+	var deck_page: Variant = DeckPageScript.new()
+	deck_page.name = "DeckPage"
+	deck_page.position = Vector3(0, 0, 0.002) # (in front of the dark board: no flickering where they touch)
+	add_child(deck_page)
+	_deck_page = deck_page
 	
 	# Red side tab: its visual is grouped so it can squash and spring back when clicked.
 	_toggle_visual = Node3D.new()
@@ -98,6 +105,25 @@ func _ready() -> void:
 	menu_body.position = _menu_toggle_visual.position
 	menu_body.add_child(menu_shape)
 	add_child(menu_body)
+
+	# Red button below the green one: the deck page (the cards left in the draw pile / the whole deck).
+	_deck_toggle_visual = Node3D.new()
+	_deck_toggle_visual.name = "DeckPageToggleVisual"
+	_deck_toggle_visual.position = Vector3(W * 0.5 + 0.019, -0.11, 0.012)
+	add_child(_deck_toggle_visual)
+	_box(Vector3(0.038, 0.105, 0.014), Vector3.ZERO, _mat(RED, 0.65, 0.35), _deck_toggle_visual)
+	_label(_deck_toggle_visual, "D\nE\nC\nK", 26, Color.WHITE, Vector3(0, 0, 0.009))
+	var deck_body := StaticBody3D.new()
+	deck_body.name = "DeckPageToggle"
+	deck_body.set_meta("target_id", DECK_PAGE_TOGGLE_ID)
+	deck_body.set_meta("kind", "deck_page_toggle")
+	var deck_shape := CollisionShape3D.new()
+	var deck_box := BoxShape3D.new()
+	deck_box.size = Vector3(0.05, 0.1, 0.035)
+	deck_shape.shape = deck_box
+	deck_body.position = _deck_toggle_visual.position
+	deck_body.add_child(deck_shape)
+	add_child(deck_body)
 	_build_medal_holder()
 	_build_voucher_holder()
 	_apply_page_visibility()
@@ -109,6 +135,7 @@ var _medals: Array = []              # one Dictionary per defeated boss: name, d
 var _medal_faces := []               # like _faces, for the medals (their art may arrive late)
 var _medal_tip: Node3D               # the little card that describes the medal the laser rests on
 var _medal_tip_bg: MeshInstance3D
+var _medal_tip_name: Label3D           # the boss's name, in yellow
 var _medal_tip_desc: Label3D
 var _medal_pivots: Array = []        # one Node3D per medal: it turns a little on itself
 var _medal_time := 0.0
@@ -127,6 +154,10 @@ var _voucher_tip_name: Label3D
 var _voucher_tip_desc: Label3D
 var _poker_page
 var _page_poker := false
+var _deck_page                       # the deck page (deck_page.gd)
+var _page_deck := false
+var _deck_toggle_visual: Node3D
+var _deck_toggle_tween: Tween
 var _toggle_label: Label3D
 var _toggle_visual: Node3D
 var _toggle_tween: Tween
@@ -165,6 +196,7 @@ func set_poker_data(hands: Array) -> void:
 
 
 func toggle_page() -> void:
+	_page_deck = false # (the ">" button leaves the deck page for the next of the two other pages)
 	_page_poker = not _page_poker
 	if _toggle_label != null:
 		_toggle_label.text = "<" if _page_poker else ">"
@@ -202,9 +234,61 @@ func bounce_wrist_menu_toggle() -> void:
 
 func _apply_page_visibility() -> void:
 	if _content != null:
-		_content.visible = not _page_poker
+		_content.visible = not _page_poker and not _page_deck
 	if _poker_page != null:
-		_poker_page.visible = _page_poker
+		_poker_page.visible = _page_poker and not _page_deck
+	if _deck_page != null:
+		_deck_page.visible = _page_deck
+		_deck_page.set_tabs_enabled(_page_deck)
+
+
+## The red DECK button: shows / hides the deck page; true = it is open now.
+func toggle_deck_page() -> bool:
+	_page_deck = not _page_deck
+	_bounce_deck_toggle()
+	_apply_page_visibility()
+	return _page_deck
+
+
+func close_deck_page() -> void:
+	if _page_deck:
+		_page_deck = false
+		_apply_page_visibility()
+
+
+func deck_page_open() -> bool:
+	return _page_deck
+
+
+## The deck page's data from the mod (state "deck_page"; {} when it is not open).
+func set_deck_page_data(info: Dictionary) -> void:
+	if _deck_page != null and _page_deck:
+		_deck_page.set_data(info)
+
+
+## The laser rests on a cell of the deck page (target id) or on nothing / something else (-1).
+func deck_hover(target_id: int) -> void:
+	if _deck_page != null:
+		_deck_page.hover(target_id if _page_deck else -1)
+
+
+## A click on one of the deck page's buttons - tabs, suits, ranks (target id); false = not one of them.
+func deck_tab_press(id: int) -> bool:
+	return _page_deck and _deck_page != null and _deck_page.press(id)
+
+
+func _bounce_deck_toggle() -> void:
+	if _deck_toggle_visual == null or not is_instance_valid(_deck_toggle_visual):
+		return
+	if _deck_toggle_tween != null and _deck_toggle_tween.is_running():
+		_deck_toggle_tween.kill()
+	_deck_toggle_visual.scale = Vector3.ONE
+	_deck_toggle_visual.rotation = Vector3.ZERO
+	_deck_toggle_tween = create_tween()
+	_deck_toggle_tween.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_deck_toggle_tween.tween_property(_deck_toggle_visual, "scale", Vector3(0.78, 0.88, 1.12), 0.075)
+	_deck_toggle_tween.tween_property(_deck_toggle_visual, "scale", Vector3(1.10, 1.08, 0.96), 0.12)
+	_deck_toggle_tween.tween_property(_deck_toggle_visual, "scale", Vector3.ONE, 0.10)
 
 
 ## ---- Medals of the defeated bosses ----------------------------------------------------------
@@ -218,7 +302,7 @@ func add_medal(blind: Dictionary, round_no: int) -> void:
 	if _medals.size() >= MAX_MEDALS:
 		return
 	_medals.append({
-		"desc": str(blind.get("desc", "")).replace("\n", " "), "round": round_no,
+		"name": str(blind.get("loc_name", blind.get("name", ""))), "desc": str(blind.get("desc", "")).replace("\n", " "), "round": round_no,
 		"sprite": blind.get("sprite"), "colour": blind.get("colour"),
 	})
 	_rebuild_medals()
@@ -270,8 +354,9 @@ func _build_medal_holder() -> void:
 	_medal_tip.visible = false
 	add_child(_medal_tip)
 	_medal_tip_bg = _box(Vector3(0.28, 0.05, 0.004), Vector3.ZERO, _mat(Color(0.1, 0.12, 0.14), 0.8), _medal_tip)
+	_medal_tip_name = _label(_medal_tip, "", 40, GOLD, Vector3.ZERO) # (as the vouchers' name: same yellow, same size)
 	_medal_tip_desc = _label(_medal_tip, "", 36, Color(1, 1, 1, 0.95), Vector3.ZERO, 0.26)
-	_medal_tip_desc.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_medal_tip_desc.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 
 
 func _medal_pos(i: int) -> Vector3:
@@ -357,17 +442,23 @@ func medal_hover(target_id: int) -> void:
 	if idx < 0:
 		_medal_tip.visible = false
 		return
-	var desc := str((_medals[idx] as Dictionary).get("desc", ""))
+	var medal: Dictionary = _medals[idx]
+	var boss_name := str(medal.get("name", ""))
+	if boss_name == "":
+		boss_name = "Boss"
+	var desc := str(medal.get("desc", ""))
 	if desc == "":
 		desc = "No special effect."
+	_medal_tip_name.text = boss_name
 	_medal_tip_desc.text = desc
 	var lines := ceilf(desc.length() / 30.0)
-	var h := 0.03 + 0.0175 * lines
+	var h := 0.046 + 0.0175 * lines
 	(_medal_tip_bg.mesh as BoxMesh).size = Vector3(0.28, h, 0.004)
 	var base := _medal_pos(idx)
 	var bottom := base.y + MEDAL_SIZE * 0.5 + 0.012
 	_medal_tip.position = Vector3(clampf(base.x, -W * 0.5 + 0.14, W * 0.5 - 0.14), bottom + h * 0.5, 0.02)
-	_medal_tip_desc.position = Vector3(0, 0, 0.004)
+	_medal_tip_name.position = Vector3(0, h * 0.5 - 0.017, 0.004)
+	_medal_tip_desc.position = Vector3(0, h * 0.5 - 0.034, 0.004)
 	_medal_tip.visible = true
 
 

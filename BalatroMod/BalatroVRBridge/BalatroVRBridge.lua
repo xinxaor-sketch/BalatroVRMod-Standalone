@@ -1006,6 +1006,26 @@ local function joker_state(card, slot)
     return j
 end
 
+-- The cards left in the draw pile by suit and rank (Ace, King ... 2: the order of the game's tally
+-- screen), for VR's deck screen. Like the game's own tally, Stone cards (no suit, no rank) are left out.
+local function deck_grid()
+    local grid = { Spades = arr(), Hearts = arr(), Clubs = arr(), Diamonds = arr() }
+    for _, row in pairs(grid) do
+        for i = 1, 13 do row[i] = 0 end
+    end
+    if G.deck and G.deck.cards then
+        for _, c in ipairs(G.deck.cards) do
+            local b = c.base or {}
+            local row = b.suit and grid[b.suit]
+            local id = tonumber(b.id)
+            if row and id and id >= 2 and id <= 14 and not (c.ability and c.ability.name == "Stone Card") then
+                row[15 - id] = row[15 - id] + 1
+            end
+        end
+    end
+    return grid
+end
+
 local function deck_composition()
     local comp = { Spades = 0, Hearts = 0, Clubs = 0, Diamonds = 0, face = 0, aces = 0, numbered = 0 }
     if G.deck and G.deck.cards then
@@ -1455,6 +1475,80 @@ local function used_vouchers(in_run)
     return out
 end
 
+-- A text of the game's own localization, or a fallback if the game has no such entry.
+local function loc_or(key, fallback)
+    local ok, text = pcall(localize, key)
+    if ok and type(text) == "string" and text ~= "" and text ~= "ERROR" then return text end
+    return fallback
+end
+
+-- The deck page of the Run Info board (its third side button): every playing card of the run - what the
+-- game's own "View Deck" screen draws - with its art, and whether it is still in the draw pile (the
+-- game greys the others out under "Remaining"). Built only while that page is open (VR.deck_page) and
+-- only again when a card changed; "sig" tells the client when to draw it anew.
+local function deck_page_info(back, back_center)
+    local cards, parts = arr(), {}
+    for _, card in ipairs(G.playing_cards or {}) do
+        local a = card.ability or {}
+        local center = card.config and card.config.center or {}
+        local base = card.base or {}
+        local remaining = ((card.area and card.area == G.deck) or a.wheel_flipped) and true or false
+        parts[#parts + 1] = table.concat({ tostring(card.sort_id), tostring(remaining), tostring(center.key),
+            tostring(base.id), tostring(base.suit), tostring(card.edition and card.edition.type), tostring(card.seal),
+            tostring(a.eternal), tostring(a.perishable), tostring(a.rental), tostring(card.sticker) }, ",")
+    end
+    local sig = table.concat(parts, ";")
+    if VR.deck_page_data and VR.deck_page_sig == sig then return VR.deck_page_data end
+    for _, card in ipairs(G.playing_cards or {}) do
+        local a = card.ability or {}
+        local center = card.config and card.config.center or {}
+        local base = card.base or {}
+        local ch = card.children or {}
+        local stone = (a.effect == "Stone Card") and true or false
+        local item = {
+            f = "front", key = center.key or "", rank = base.id and num(base.id) or nil, suit = base.suit,
+            stone = stone or nil,
+            rem = ((card.area and card.area == G.deck) or a.wheel_flipped) and true or false,
+        }
+        if card.edition and card.edition.type then item.ed = card.edition.type end
+        local center_xy, front_xy = sprite_xy(ch.center), sprite_xy(ch.front)
+        if ch.center and ch.center.atlas and center_xy then
+            item.ca = ch.center.atlas.name
+            item.cp = arr({ num(center_xy.x), num(center_xy.y) })
+            VR.state_atlases[item.ca] = true
+        end
+        if ch.front and ch.front.atlas and front_xy and not stone then
+            item.fa = ch.front.atlas.name
+            item.fp = arr({ num(front_xy.x), num(front_xy.y) })
+            VR.state_atlases[item.fa] = true
+        end
+        local ov = card_stickers(card)
+        if #ov > 0 then
+            item.ov = ov
+            for _, o in ipairs(ov) do VR.state_atlases[o.a] = true end
+        end
+        cards[#cards + 1] = item
+    end
+    local name, text = "", ""
+    if back_center then
+        local ok_name, n = pcall(localize, { type = "name_text", set = "Back", key = back_center.key })
+        name = ok_name and tostring(n) or tostring(back_center.name or "")
+    end
+    if back then
+        local ok_text, t = pcall(function() return definition_text(back:generate_UI()) end)
+        text = ok_text and tostring(t) or ""
+    end
+    local info = {
+        sig = sig, cards = cards, name = name, text = text,
+        labels = {
+            remaining = loc_or("b_remaining", "Remaining"), full = loc_or("b_full_deck", "Full Deck"),
+            base = loc_or("k_base_cards", "Base Cards"),
+        },
+    }
+    VR.deck_page_sig, VR.deck_page_data = sig, info
+    return info
+end
+
 local function build_state()
     local game = G.GAME or {}
     local in_run = G.STAGE == G.STAGES.RUN
@@ -1491,6 +1585,7 @@ local function build_state()
             remaining = (G.deck and G.deck.cards) and #G.deck.cards or 0,
             total = G.playing_cards and #G.playing_cards or 0,
             composition = deck_composition(),
+            grid = (function() local ok, g = pcall(deck_grid); return ok and g or nil end)(),
         },
         overlay = G.OVERLAY_MENU ~= nil,
         menu = (main_menu and VR.menu_ready) and menu_info() or nil, -- only in the main menu (once it is usable): the VR menu on the table
@@ -1520,6 +1615,15 @@ local function build_state()
         blind = {
             name = blind and blind.name or "",
             key = blind and blind.config and blind.config.blind and blind.config.blind.key or "",
+            -- the name in the game's language ("name" is the English one): the boss medals' card shows it
+            loc_name = (function()
+                local k = blind and blind.config and blind.config.blind and blind.config.blind.key
+                if k then
+                    local ok, n = pcall(localize, { type = "name_text", key = k, set = "Blind" })
+                    if ok and type(n) == "string" and n ~= "" and n ~= "ERROR" then return n end
+                end
+                return blind and blind.name or ""
+            end)(),
             chips = num(blind and blind.chips),
             boss = (blind and blind.boss) and true or false,
             -- the boss rule as the game words it ("Cards played previously this Ante are debuffed")
@@ -1541,6 +1645,12 @@ local function build_state()
         poker_hands = poker_hand_stats(in_run),
         -- the Run Info's blinds: VR shows them on a board of its own all through the run
         run_blinds = (function() local ok, r = pcall(run_blinds, in_run); return ok and r or nil end)(),
+        -- the deck page of the Run Info board, only while the player has it open
+        deck_page = (function()
+            if not (in_run and VR.deck_page) then return nil end
+            local ok, info = pcall(deck_page_info, back, back_center)
+            return ok and info or nil
+        end)(),
         -- the vouchers redeemed in this run (VR keeps them at the side of that board)
         vouchers = (function()
             local ok, v = pcall(used_vouchers, in_run and G.STATE ~= G.STATES.GAME_OVER)
@@ -1661,6 +1771,13 @@ local HANDLERS = {
             return true
         end
         return false
+    end },
+
+    -- The deck page of the Run Info board is open (m.on) or closed: only while it is open does the state
+    -- carry the list of every card of the run.
+    deck_page = { gated = false, fn = function(m)
+        VR.deck_page = (m.on == true or m.on == "true")
+        return true
     end },
 
     -- Reorder: put card `target` where card `to` is (same area; only hand and jokers, like dragging

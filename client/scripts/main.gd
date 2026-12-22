@@ -106,6 +106,8 @@ const CALIB_GRAB_RADIUS := 0.15
 const DECK_CARD := Vector2(0.063, 0.088)        # real playing card size (meters)
 const DECK_CARD_THICKNESS := 0.0011             # per card in the pile
 const DECK_HOVER_RADIUS := 0.09
+const DeckGridPanelScript = preload("res://scripts/deck_grid_panel.gd")
+const DECK_GRID_LIFT := 0.19           # how high above the pile's top the tally floats
 
 const HOVER_DELAY := 0.15                       # seconds of pointing before a tooltip is requested
 const WAITING_STATUS := "Waiting for Balatro ... (open Balatro VR Host)"
@@ -195,6 +197,7 @@ var _deck: Node3D
 var _deck_body: MeshInstance3D
 var _deck_top: Node3D
 var _deck_label: Label3D
+var _deck_grid # DeckGridPanel: the deck tally (suit x rank) that floats above the pile while a hand is over it
 var _coins: CoinPile           # the player's money as gold coins on the joker board
 var _deck_height := 0.0
 var _shuffle_t := -1.0            # >= 0: the deck is being shuffled (start of a round)
@@ -203,6 +206,8 @@ var _shuffle_halves: Array = []   # the two halves of the deck while shuffling
 const SHUFFLE_TIME := 0.9
 var _deck_target_height := 0.0
 var _deck_hover := false
+var _deck_page_sent := false           # whether the mod was told that the board's deck page is open
+var _deck_page_ask_ms := 0
 
 var _joker_table: Node3D
 var _joker_mat: Node3D        # the visible mat; only shown while calibrating
@@ -837,6 +842,20 @@ func _apply_state(state: Dictionary) -> void:
 			if sent is Array:
 				run_vouchers = sent
 		_run_info.set_vouchers(run_vouchers)
+		# the board's deck page (red DECK button): the mod sends the cards of the run only while it is open
+		if not in_run or sname == "GAME_OVER":
+			_run_info.close_deck_page()
+		var deck_page_wanted: bool = _run_info.visible and _run_info.deck_page_open()
+		var deck_page_data = state.get("deck_page", {}) if deck_page_wanted else {}
+		var has_deck_page: bool = deck_page_data is Dictionary and not (deck_page_data as Dictionary).is_empty()
+		if deck_page_wanted and not has_deck_page and Time.get_ticks_msec() - _deck_page_ask_ms > 1500:
+			_deck_page_sent = false # (nothing came back: asked again, the mod may have been restarted)
+		if deck_page_wanted != _deck_page_sent:
+			_deck_page_sent = deck_page_wanted
+			_deck_page_ask_ms = Time.get_ticks_msec()
+			_send({"cmd": "deck_page", "on": deck_page_wanted})
+		if has_deck_page:
+			_run_info.set_deck_page_data(deck_page_data)
 	if not _tower_last.is_empty():
 		_score_tower.set_score(_tower_last[0], _tower_last[1])
 		if _casino != null and _casino._boss_room != null and _tower_last[1] > 0.0: # (Violet Vessel's chalice)
@@ -857,6 +876,9 @@ func _apply_state(state: Dictionary) -> void:
 	side_mat.metallic = 0.4 if _ach != null and _ach.reward("peeking") else 0.0
 	_set_sprite_face(_deck_top, deck.get("back_sprite"), DECK_CARD)
 	_deck_label.text = "%d / %d" % [remaining, int(deck.get("total", 0))]
+	if _deck_grid != null:
+		var grid = deck.get("grid", {})
+		_deck_grid.set_grid(grid if grid is Dictionary else {})
 	_deck.visible = in_run or _calibrating
 	_coins.visible = in_run or _calibrating
 	_coins.set_amount(int(state.get("round", {}).get("dollars", 0)))
@@ -2616,6 +2638,8 @@ func _animate_shuffle(delta: float, h: float) -> void:
 
 
 func _update_deck_hover() -> void:
+	if _deck_grid != null and _deck_hover:
+		_deck_grid.follow(_deck.global_position + Vector3(0, _deck_height + DECK_GRID_LIFT, 0), _eyes())
 	var over := _deck.is_visible_in_tree() and (_hand_over_deck(_right) or _hand_over_deck(_left)) \
 			and _held_item != _deck # carrying the deck around doesn't open the deck view
 	if over == _deck_hover:
@@ -2623,7 +2647,11 @@ func _update_deck_hover() -> void:
 	if over and _state.get("overlay", false) and not _state.get("viewing_deck", false):
 		return # another menu is open; don't stack "View Deck" on top of it
 	_deck_hover = over
-	_send({"cmd": "deck_view", "on": over})
+	# the deck at a glance (suit x rank) floats above the pile - no longer the game's "View Deck" menu
+	if _deck_grid != null:
+		_deck_grid.set_open(over)
+		if over: # (placed at once: not one frame at the origin before the next update)
+			_deck_grid.follow(_deck.global_position + Vector3(0, _deck_height + DECK_GRID_LIFT, 0), _eyes())
 	if over:
 		_ach.add("peeking")
 
@@ -2705,6 +2733,7 @@ func _update_pointer(target: Dictionary, delta: float) -> void:
 	if _run_info != null and is_instance_valid(_run_info): # a boss medal under the beam shows its card
 		_run_info.medal_hover(id if target.get("kind", "") == "boss_medal" else -1)
 		_run_info.voucher_hover(id if target.get("kind", "") == "voucher" else -1)
+		_run_info.deck_hover(id if target.get("kind", "") == "deck_cell" else -1)
 	if id != _hover_id:
 		_reticle_juice = 1.0
 		if _hover_sent:
@@ -2840,7 +2869,14 @@ func _press_target(target: Dictionary) -> void:
 	elif target.get("kind", "") == "shopbuy" and _counter != null:
 		_gesture = "button"
 		_counter_result(_counter.press_buy(id), null)
-	elif target.get("kind", "") == "boss_medal" or target.get("kind", "") == "voucher":
+	elif target.get("kind", "") == "deck_page_toggle":
+		if _run_info != null and _run_info.visible:
+			_run_info.toggle_deck_page()
+			_buzz(0.22, 0.035)
+	elif target.get("kind", "") == "deck_tab":
+		if _run_info != null and _run_info.visible and _run_info.deck_tab_press(id):
+			_buzz(0.18, 0.03)
+	elif target.get("kind", "") == "boss_medal" or target.get("kind", "") == "voucher" or target.get("kind", "") == "deck_cell":
 		pass # (a boss medal / a voucher on the Run Info board only shows its card while the beam rests on it)
 	else:
 		_click(id)
@@ -6274,6 +6310,9 @@ func _build_deck() -> void:
 	_deck_label.outline_size = 8
 	_deck_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_deck.add_child(_deck_label)
+	_deck_grid = DeckGridPanelScript.new()
+	_deck_grid.name = "DeckGrid"
+	add_child(_deck_grid)
 	_deck.visible = false
 
 	_coins = CoinPile.new()
