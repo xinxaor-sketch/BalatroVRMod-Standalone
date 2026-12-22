@@ -1,4 +1,0 @@
-Liste de choses à modifier :
-
--Mettre l'affichage du deck sur le tableau quand on survol le deck. Faire en sorte que l'affichage reste, puis qu'il s'enlève en repassant la main sur le deck.
--Faire en sorte que le bouton pour voir tous le deck fonctionne
