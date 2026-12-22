@@ -35,32 +35,22 @@ Play [Balatro](https://www.playbalatro.com/) in virtual reality, standalone on a
 - the casino table as the main menu, Solatro – a solo card game on the table – and VR achievements
 
 
-Watch the Showcase Trailer here: https://youtu.be/jdWvll1mY_0
+Watch the Showcase Trailer here: https://youtu.be/jdWvll1mY_0 (from alextreumer)
 
-You need your own copy of Balatro: the Balatro VR Host app is built on your own machine from your own `Balatro.exe`, and the client takes all card art, sounds and the font from that running game – **no game files from Balatro are included here.** The built `BalatroVRHost.apk` contains your copy of the game: never share it or attach it to a release; only the client APK (`BalatroInVR-Quest.apk`) can be distributed. Fan project, not affiliated with LocalThunk or Playstack.
+You need your own copy of Balatro: **no game files are included** in this repository or in the release APKs. You pick your own `Balatro.exe` on the headset, and the Host app prepares the game there. Fan project, not affiliated with LocalThunk or Playstack.
 
 ## Install
 
-You need a **Meta Quest 3 / 3S** in developer mode, a computer to build and install the apps once, and your own **Balatro** from Steam (`Balatro.exe`, version 1.0.1o). There is no download: both apps are built on your machine, the host one from your own copy of the game.
+You need a **Meta Quest 3 / 3S** in developer mode, a computer to copy the files, and **Balatro** from Steam (`Balatro.exe`, version 1.0.1o).
 
-1. Headset in developer mode, connected with USB, `adb devices` lists it.
-2. Install Godot 4.8, JDK 17 and the Android SDK (platform-tools, platforms 34 + 36, build-tools, NDK 25.2.9519653), and point Godot's editor settings at the SDK and JDK.
-3. Open Godot, go to "Project / Project settings / XR / OpenXR /" and :
+1. Download `BalatroVRHost-generic.apk` and `BalatroInVR-Quest.apk` from [Releases](https://github.com/xinxaor-sketch/BalatroVRMod-Standalone/releases).
+2. Install both with SideQuest (or `adb install`).
+3. Copy your `Balatro.exe` to the headset's `Download` folder.
+4. On the headset, open **Balatro VR Host** (Unknown sources) and choose `Balatro.exe`. The game starts and opens **Balatro in VR**.
 
-      -set the environment blend mode to alpha-
-   
-      -enable all the hand tracking things in "extensions" except "hand tracking controller data source"-
-   
-      -enable the passtrough and all the hand tracking option in "meta"-
-   
-4. Save and quit
-5. From this repo:
-   ```
-   quest/fetch_deps.sh
-   quest/build_client.sh --install
-   python3 quest/host/build_host.py --balatro "<path>/Balatro.exe" --install
-   ```
-6. On the headset open **Balatro VR Host** from the library (Unknown sources). It runs Balatro in the background and opens **Balatro in VR** by itself.
+You only need to choose the file once.
+
+If you can't select the file, copy it to `Android/data/io.github.balaurent.balatrovr.host/files/` and reopen the app.
 
 **[INSTALL.md](INSTALL.md) has every step in detail** (exact SDK packages, where the settings go, updating, troubleshooting).
 
@@ -75,7 +65,14 @@ Everything is built with the scripts in `quest/` (details in `INSTALL.md`): Godo
 
 1. `quest/fetch_deps.sh` – Godot Android export templates, OpenXR vendors plugin, signing keystore (once).
 2. `quest/build_client.sh [--install]` – exports the VR client to `Release/BalatroInVR-Quest.apk`.
-3. `python3 quest/host/build_host.py --balatro <path>/Balatro.exe [--install]` – builds `Release/BalatroVRHost.apk` from your own Balatro.
+3. `python3 quest/host/build_host.py --generic [--install]` – builds `Release/BalatroVRHost-generic.apk`, which contains no game files and can be shared.
+   With `--balatro <path>/Balatro.exe` instead, it builds `Release/BalatroVRHost.apk` with your game inside: **never share that one**.
+
+Before building the client, open Godot and go to Project → Project Settings → XR → OpenXR:
+- set the environment blend mode to Alpha;
+- under Extensions, enable all hand tracking options except "Hand Tracking Controller Data Source";
+- under Meta, enable Passthrough and all hand tracking options.
+
 
 For development, set `TEST_TOOLS := true` in `client/scripts/main.gd` (joker gallery and boss preview in the VR menu) and `TEST_MONEY = true` in `BalatroVRBridge.lua` (money and test buttons in Balatro).
 
@@ -83,7 +80,7 @@ Running Godot without a headset (scripts, imports, test renders): always pass `-
 
 ### Reporting bugs
 
-Open an [issue](https://github.com/alextreumer/BalatroVRMod/issues) and attach, if you can:
+Open an [issue] (https://github.com/xinxaor-sketch/BalatroVRMod-Standalone/issues) and attach, if you can:
 
 - the log lines from the headset: `adb logcat -s godot SDL/APP BalatroVRHost` (the mod's lines start with `[BalatroVR]`), and your headset model
 
