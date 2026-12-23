@@ -1475,6 +1475,46 @@ local function used_vouchers(in_run)
     return out
 end
 
+-- The bosses beaten in this run, for VR's medals. Kept in G.GAME, so they are saved with the run like
+-- its vouchers. (On VR, not locals: the file is close to Lua's limit of locals for one chunk.)
+if Blind and Blind.defeat then
+    local defeat_ref = Blind.defeat
+    function Blind:defeat(...)
+        pcall(function()
+            local game = G.GAME
+            local b = self.config and self.config.blind
+            if not (game and self.boss and b and b.key) then return end
+            game.vr_bosses = game.vr_bosses or {}
+            local last = game.vr_bosses[#game.vr_bosses]
+            if last and last.round == game.round then return end
+            local ok, desc = pcall(blind_desc, self)
+            game.vr_bosses[#game.vr_bosses + 1] = { key = b.key, round = game.round, desc = ok and desc or "" }
+        end)
+        return defeat_ref(self, ...)
+    end
+end
+
+function VR.boss_medals(in_run)
+    local out = arr()
+    local list = in_run and G.GAME and G.GAME.vr_bosses
+    if type(list) ~= "table" then return out end
+    for _, e in ipairs(list) do
+        local b = G.P_BLINDS and G.P_BLINDS[e.key]
+        if b then
+            local ok, name = pcall(localize, { type = "name_text", key = e.key, set = "Blind" })
+            out[#out + 1] = {
+                key = e.key,
+                round = num(e.round),
+                loc_name = (ok and type(name) == "string" and name ~= "ERROR") and name or b.name or e.key,
+                desc = e.desc or "",
+                colour = b.boss_colour and col(b.boss_colour) or nil,
+                sprite = sprite_ref(b.atlas or "blind_chips", { x = 0, y = b.pos and b.pos.y or 0 }),
+            }
+        end
+    end
+    return out
+end
+
 -- A text of the game's own localization, or a fallback if the game has no such entry.
 local function loc_or(key, fallback)
     local ok, text = pcall(localize, key)
@@ -1654,6 +1694,10 @@ local function build_state()
         -- the vouchers redeemed in this run (VR keeps them at the side of that board)
         vouchers = (function()
             local ok, v = pcall(used_vouchers, in_run and G.STATE ~= G.STATES.GAME_OVER)
+            return ok and v or arr()
+        end)(),
+        boss_medals = (function()
+            local ok, v = pcall(VR.boss_medals, in_run and G.STATE ~= G.STATES.GAME_OVER)
             return ok and v or arr()
         end)(),
         consumables = consumable_state(in_run),
@@ -1967,6 +2011,35 @@ local function quest_host_tick(now)
     end
 end
 
+-- A pack held back for tearing can note PLAY_TAROT (the "using a card" state) as the state to go back
+-- to. The game would then stay there for good after the pack: no shop on the VR table. While the pack
+-- is open, put the real screen back in its place.
+function VR.fix_pack_return()
+    local game = G.GAME
+    if not (game and G.booster_pack and game.PACK_INTERRUPT == G.STATES.PLAY_TAROT) then return end
+    local back = (G.shop and G.STATES.SHOP) or (G.blind_select and G.STATES.BLIND_SELECT)
+    if back then
+        game.PACK_INTERRUPT = back
+        log("pack return state fixed: " .. state_name(back))
+    end
+end
+
+-- Diagnosis "not back in the shop after a pack": one log line each time any of these changes.
+function VR.trace_shop()
+    if not (G.GAME and G.STAGE == G.STAGES.RUN) then return end
+    local o = G.shop and G.shop.alignment and G.shop.alignment.offset
+    local locks = G.CONTROLLER and G.CONTROLLER.locks or {}
+    local line = string.format("[shop-trace] state=%s complete=%s shop=%s y=%s py=%s pack=%s choices=%s interrupt=%s use_lock=%s",
+        state_name(G.STATE), tostring(G.STATE_COMPLETE), tostring(G.shop ~= nil),
+        tostring(o and o.y), tostring(o and o.py), tostring(G.booster_pack ~= nil),
+        tostring(G.GAME.pack_choices),
+        G.GAME.PACK_INTERRUPT and state_name(G.GAME.PACK_INTERRUPT) or "nil", tostring(locks.use))
+    if line ~= VR.last_trace then
+        VR.last_trace = line
+        print(line)
+    end
+end
+
 local game_update_ref = Game.update
 function Game:update(dt)
     game_update_ref(self, dt)
@@ -1974,6 +2047,8 @@ function Game:update(dt)
     if IS_ANDROID then pcall(quest_host_tick, now) end
     pcall(place_profile_button)
     pcall(track_run_chips)
+    pcall(VR.fix_pack_return)
+    pcall(VR.trace_shop)
     if VR.send_ambient_sounds then pcall(VR.send_ambient_sounds) end
     if VR.check_pending_pack then pcall(VR.check_pending_pack) end
     local ok, err = pcall(function()

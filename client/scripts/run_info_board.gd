@@ -73,7 +73,7 @@ func _ready() -> void:
 	_toggle_visual.position = Vector3(W * 0.5 + 0.019, H * 0.5 - 0.055, 0.012)
 	add_child(_toggle_visual)
 	_box(Vector3(0.038, 0.105, 0.014), Vector3.ZERO, _mat(RED, 0.65, 0.35), _toggle_visual)
-	_toggle_label = _label(_toggle_visual, ">", 38, Color.WHITE, Vector3(0, 0, 0.009))
+	_toggle_label = _label(_toggle_visual, "I\nN\nF\nO", 26, Color.WHITE, Vector3(0, 0, 0.009))
 	var toggle_body := StaticBody3D.new()
 	toggle_body.name = "PageToggle"
 	toggle_body.set_meta("target_id", PAGE_TOGGLE_ID)
@@ -196,10 +196,8 @@ func set_poker_data(hands: Array) -> void:
 
 
 func toggle_page() -> void:
-	_page_deck = false # (the ">" button leaves the deck page for the next of the two other pages)
+	_page_deck = false # (the INFO button leaves the deck page for the next of the two other pages)
 	_page_poker = not _page_poker
-	if _toggle_label != null:
-		_toggle_label.text = "<" if _page_poker else ">"
 	_bounce_toggle()
 	_apply_page_visibility()
 
@@ -296,33 +294,22 @@ func _bounce_deck_toggle() -> void:
 ## whole run and turn a little on themselves. Point the laser at one and a card appears with the
 ## boss's effect (only that).
 
-## Adds a medal for a beaten boss (blind = the game's blind dictionary: desc, sprite, colour).
-## round_no = the game's round counter at that moment (it only grows during a run).
-func add_medal(blind: Dictionary, round_no: int) -> void:
-	if _medals.size() >= MAX_MEDALS:
-		return
-	_medals.append({
-		"name": str(blind.get("loc_name", blind.get("name", ""))), "desc": str(blind.get("desc", "")).replace("\n", " "), "round": round_no,
-		"sprite": blind.get("sprite"), "colour": blind.get("colour"),
-	})
-	_rebuild_medals()
-
-
-## A new run (or none): the medals are gone.
-func clear_medals() -> void:
-	if _medals.is_empty():
-		return
-	_medals.clear()
+## The medals of the run, as the mod sends them (saved with the run, like the vouchers).
+func set_medals(list: Array) -> void:
+	var medals: Array = []
+	for blind in list.slice(0, MAX_MEDALS):
+		medals.append({
+			"name": str(blind.get("loc_name", "")), "desc": str(blind.get("desc", "")).replace("\n", " "),
+			"sprite": blind.get("sprite"), "colour": blind.get("colour"),
+		})
+	if str(medals) == str(_medals):
+		return # (unchanged: keep them turning)
+	_medals = medals
 	_rebuild_medals()
 
 
 func medal_count() -> int:
 	return _medals.size()
-
-
-## The game's round counter when the last boss was beaten (0 without medals).
-func last_medal_round() -> int:
-	return int((_medals[-1] as Dictionary).get("round", 0)) if not _medals.is_empty() else 0
 
 
 func _process(delta: float) -> void:

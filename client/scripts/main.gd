@@ -824,12 +824,6 @@ func _apply_state(state: Dictionary) -> void:
 	var run_blinds = state.get("run_blinds") if in_run and not _solo_active() else null
 	var show_run_panels := in_run and not _solo_active() and (sname != "BLIND_SELECT" or _calibrating)
 	var poker_hands: Array = state.get("poker_hands", [])
-	# a new run: the game's round counter only grows during a run, so a lower value than at the last
-	# medal means the run was restarted (the medals stay for the whole run otherwise)
-	if in_run and _run_info != null and int(state.get("round", {}).get("round", 0)) < _run_info.last_medal_round():
-		_run_info.clear_medals()
-	if (not in_run or sname == "GAME_OVER") and _run_info != null:
-		_run_info.clear_medals() # (the run is over / not started: the medals of its bosses go)
 	_run_info.visible = show_run_panels and ((run_blinds is Array and not (run_blinds as Array).is_empty()) or not poker_hands.is_empty())
 	if run_blinds is Array and not (run_blinds as Array).is_empty():
 		_run_info.set_data(run_blinds, int(state.get("round", {}).get("ante", 0)))
@@ -842,6 +836,8 @@ func _apply_state(state: Dictionary) -> void:
 			if sent is Array:
 				run_vouchers = sent
 		_run_info.set_vouchers(run_vouchers)
+		var medals = state.get("boss_medals", []) # (none outside a run / after a game over)
+		_run_info.set_medals(medals if in_run and not _solo_active() and medals is Array else [])
 		# the board's deck page (red DECK button): the mod sends the cards of the run only while it is open
 		if not in_run or sname == "GAME_OVER":
 			_run_info.close_deck_page()
@@ -4461,18 +4457,18 @@ const BUILTIN_LAYOUT_DATA := """
 
 Run-Panel=Transform3D(0.69002277, 0, -0.29388112, 0, 0.75, 0, 0.2938813, 0, 0.69002223, 0.756248, 0.091673255, 0.14678478)
 Spieltafel=Transform3D(0.9978613, 0.0100965435, 0.064543545, -0.011358409, 0.99974823, 0.01921586, -0.06433363, -0.01990798, 0.9977274, 0.031851932, -0.0028522015, 0.45370486)
-Blind-Chip=Transform3D(0.5700635, -0.03875174, -0.27477172, 0.022691784, 0.63220847, -0.04208382, 0.27656156, 0.028004708, 0.5698271, 0.37853187, -0.15416378, 0.44841987)
-Score-Turm=Transform3D(0.5288006, -0.018877897, -0.3504841, 0.004608181, 0.6340854, -0.027200704, 0.35096186, 0.020118048, 0.52843785, 0.3748685, -0.392478, 0.4400506)
-Run-Info=Transform3D(1.8739933, -0.018193688, 0.10263567, 0.020096483, 1.8764687, -0.03430484, -0.102280155, 0.035350963, 1.8737674, 0.040971458, 0.12758172, 0.13990021)
+Blind-Chip=Transform3D(0.4668575, -0.011289468, 0.5323965, -0.015720705, 0.7074274, 0.028786443, -0.532284, -0.030795272, 0.4661058, -0.42491186, -0.15962821, 0.36302543)
+Score-Turm=Transform3D(0.48838633, -0.03300445, 0.52773404, 0.0023753846, 0.71852744, 0.042738378, -0.5287598, -0.027256474, 0.48763093, -0.41723037, -0.39550123, 0.36564302)
+Run-Info=Transform3D(1.3559142, -0.00840468, 0.12308031, -0.009558906, 1.3471113, 0.19728965, -0.12299639, -0.19734216, 1.3415112, 0.052446485, 0.14963692, 0.10972834)
 Joker-Tafel=Transform3D(0.99943227, 0, 0.033692528, 0, 1, 0, -0.033692528, 0, 0.99943227, 0.04845473, -0.4083267, 0.52084696)
-Kartenstapel=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.23571116, 0.012, 0.13299601)
-Geldstapel=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.21968791, 0.012, 0.14691067)
-"Münzschlitz"=Transform3D(0.9981551, 0, 0.06071538, 0, 1, 0, -0.06071538, 0, 0.9981551, -0.32982203, 0.012, 0.11653414)
-Kartentasche=Transform3D(0.99997354, 0, -0.0072730724, 0, 1, 0, 0.0072730724, 0, 0.99997354, 0.07718761, 0.012, 0.11656658)
+Kartenstapel=Transform3D(0.9999125, 0, -0.013227278, 0, 1, 0, 0.013227278, 0, 0.9999125, 0.19851372, 0.012, 0.10971899)
+Geldstapel=Transform3D(0.9473586, 0, -0.32017434, 0, 1, 0, 0.32017434, 0, 0.9473586, -0.08595589, 0.012, 0.07941852)
+"Münzschlitz"=Transform3D(0.9757378, 0, -0.21894228, 0, 1, 0, 0.21894228, 0, 0.9757378, 0.07639912, 0.012, 0.10348344)
+Kartentasche=Transform3D(0.8779422, 0, 0.47876665, 0, 1, 0, -0.47876665, 0, 0.8779422, -0.27460116, 0.012, 0.14485303)
 "Play Stand"=Transform3D(1.3768765, 0, 0.10252279, 0, 1.3806882, 0, -0.10252288, 0, 1.3768767, 0.066161394, -0.39632666, 0.28110301)
 Reroll-Automat=Transform3D(0.51647365, 0, -0.6289142, 0, 0.8138046, 0, 0.6289142, 0, 0.5164737, 0.44808936, -0.39632666, 0.63518083)
 Ladentheke=Transform3D(0.7987032, 0, 0.04551202, 0, 0.7999989, 0, -0.045512, 0, 0.7987031, 0.056652874, -0.39632666, 0.26426482)
-"Kartenfächer"=Transform3D(0.65186834, 0.6990162, -0.20020357, -0.55961865, 0.31063488, -0.7375436, -0.46425447, 0.6070583, 0.6079355, 0.052791834, 0.06965679, 0.025395423)
+"Kartenfächer"=Transform3D(0.5099655, 0.7472136, -0.09552142, -0.578498, 0.3145875, -0.627608, -0.48248553, 0.41258204, 0.65153754, 0.05436319, 0.03494349, 0.00854373)
 "Gegriffene Karten"=Transform3D(0.78035235, -0.3719645, -0.50268656, 0.13569787, 0.8854295, -0.44452372, 0.6104404, 0.27867162, 0.74142146, -0.013049215, 0.07644153, 0.009799719)
 Buzzer-Menu=Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.72, -0.28, 0.34)
 Poker-Info=Transform3D(0.73927057, -0.011012537, -0.76442707, 0.027957575, 1.0630484, 0.01172295, 0.7639948, -0.028244745, 0.7392598, 0.77557856, 0.08864999, 0.26555985)
@@ -7273,8 +7269,6 @@ func _apply_table_fun(state: Dictionary, in_run: bool) -> void:
 			if _round_blind.get("sprite") is Dictionary: # (the trophy shows the last boss beaten)
 				_ach.set_extra("boss_slayer", _round_blind["sprite"])
 			_ach.add("boss_slayer")
-			if _run_info != null: # a medal for the boss, on the rail above the Run Info board
-				_run_info.add_medal(_round_blind, int(state.get("round", {}).get("round", 0)))
 		if _vr and not state.get("solatro", false):
 			_blind_won_extras()
 	elif not in_run or name in ["GAME_OVER", "SHOP", "BLIND_SELECT"]:
