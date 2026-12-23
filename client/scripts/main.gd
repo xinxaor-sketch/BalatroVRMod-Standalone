@@ -1696,6 +1696,10 @@ const REMOTE_JOKER_GRAB_HOLD_TIME := 0.12 # require a stable closed fist and tar
 const REMOTE_JOKER_AIM_LOST_GRACE := 0.10 # tolerate brief hand-tracking/ray jitter
 const REMOTE_JOKER_FIST_RELEASE_TIME := 0.10 # avoid dropping on one bad hand-tracking frame
 
+const REMOTE_JOKER_AIM_MEMORY := 0.6 # closing the fist moves the beam: the joker aimed at just before counts
+var _recent_aim_uid := -1
+var _recent_aim_left := 0.0
+
 #A full fist with the pointing hand can pick up a joker from the far end of the table.
 func _aimed_joker_uid() -> int:
 	if not _vr or _calibrating or _held_joker >= 0:
@@ -3362,7 +3366,17 @@ func _update_hand_tracking_grips(delta: float) -> void:
 		var fist_ratios := _hand_full_fist_curl_ratios(tracker)
 		var full_fist := _is_full_fist(fist_ratios)
 		var remote_fist_active := bool(_hand_fist_states.get(controller_id, false))
-		var aimed_uid := _aimed_joker_uid() if controller == _point and full_fist else -1
+		var aimed_uid := -1
+		if controller == _point:
+			var live_uid := _aimed_joker_uid()
+			_recent_aim_left -= delta
+			# remembered while the hand is still open (or if nothing is remembered any more)
+			var open_hand := fist_ratios.size() == 5 and float(fist_ratios[2]) > HAND_GRAB_RELEASE_THRESHOLD
+			if live_uid >= 0 and (open_hand or _recent_aim_left <= 0.0):
+				_recent_aim_uid = live_uid
+				_recent_aim_left = REMOTE_JOKER_AIM_MEMORY
+			if full_fist:
+				aimed_uid = _recent_aim_uid if _recent_aim_left > 0.0 and _jokers.has(_recent_aim_uid) else live_uid
 		var candidate_uid := int(_hand_fist_candidate_uid.get(controller_id, -1))
 		var full_fist_aiming := false
 
@@ -7930,6 +7944,7 @@ func _animate_table_fun(delta: float) -> void:
 			card.transform = card.transform.interpolate_with(_bag_spot(slot.x, slot.y), k)
 	_animate_selling_jokers(delta)
 	_update_touch(delta)
+	_update_wrist_counts()
 	if _jimbo.visible: # he sits across the table, on its surface - wherever the joker board was put
 		var at := _table_frame() * JIMBO_SPOT
 		if _tut_run != null and _tut_run.visible: # the VR TUTORIAL: he stands beside its board, not behind it
@@ -7968,7 +7983,109 @@ func _animate_selling_jokers(delta: float) -> void:
 			inst.scale = Vector3.ONE
 
 
-# ---------------------------------------------------------------- touching jokers
+# ---------------------------------------------------------------- hands / discards on the wrist
+
+var _wrist_counts: Node3D      # on the wrist of the pointing hand (the one without the fan)
+
+
+## Hands (blue) and discards (red) left, shown while a blind is being played.
+func _update_wrist_counts() -> void:
+	if _wrist_counts == null:
+		_wrist_counts = Node3D.new()
+		for k in 2:
+			var l := Label3D.new()
+			l.name = "Hands" if k == 0 else "Discards"
+			l.font_size = 44
+			l.pixel_size = 0.0004
+			l.outline_size = 10
+			l.outline_modulate = Color(0.05, 0.03, 0.03)
+			l.modulate = Color(0.3, 0.7, 1.0) if k == 0 else Color(1.0, 0.4, 0.35)
+			l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			l.position = Vector3(0, 0.014 if k == 0 else -0.019, 0)
+			_wrist_counts.add_child(l)
+		add_child(_wrist_counts)
+
+	var wanted := _vr and not _calibrating and _point != null and bool(_state.get("in_run", false)) \
+		and ROUND_STATES.has(str(_state.get("state_name", ""))) and not _solo_active()
+	var at := Vector3.ZERO
+	if wanted:
+		var tracker := _hand_tracker_for_controller(_point)
+		if tracker != null and tracker.has_tracking_data: # bare hand: the real wrist joint
+			var origin := _point.get_parent() as Node3D
+			at = origin.global_transform * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_WRIST).origin
+		elif _point.get_has_tracking_data(): # controller: just behind the grip
+			at = _point.global_transform * Vector3(0, 0, 0.09)
+		else:
+			wanted = false
+	_wrist_counts.visible = wanted
+	if not wanted:
+		return
+	_wrist_counts.global_position = at + Vector3.UP * 0.055 # just above the wrist
+	var r: Dictionary = _state.get("round", {})
+	(_wrist_counts.get_node("Hands") as Label3D).text = "HANDS  %d" % int(r.get("hands_left", 0))
+	(_wrist_counts.get_node("Discards") as Label3D).text = "DISCARDS  %d" % int(r.get("discards_left", 0))
+
+
+# ---------------------------------------------------------------- touching and aiming at jokers
+
+const JOKER_AIM_DELAY := 0.45      # seconds the beam must rest on a joker before its tooltip shows
+const JOKER_AIM_HALF_WIDTH := 0.038 # half the width of the zone to aim at; its height is the joker's own
+const JOKER_TOOLTIP_SCALE := 0.7   # size of joker tooltips (hand cards keep TOOLTIP_SCALE)
+const JOKER_TIP_PULL := 0.25       # how far the joker tooltip comes towards your eyes (0 = above the joker)
+var _aim_uid := -1
+var _aim_time := 0.0
+
+
+## Height of a joker above its base, measured on its 3D model or its card (not on tags and marks).
+func _joker_top(inst: Node3D) -> float:
+	var shape = inst.get_meta("model") if inst.has_meta("model") else inst.get_node_or_null("CardStand")
+	if not (shape is Node3D):
+		return 0.12
+	var meshes: Array = (shape as Node3D).find_children("*", "MeshInstance3D", true, false)
+	if shape is MeshInstance3D:
+		meshes.append(shape)
+	var to_local := inst.global_transform.affine_inverse()
+	var top := 0.0
+	for m in meshes:
+		var mesh := m as MeshInstance3D
+		if mesh.is_visible_in_tree():
+			top = maxf(top, ((to_local * mesh.global_transform) * mesh.get_aabb()).end.y)
+	return clampf(top, 0.05, 0.15) if top > 0.0 else 0.12
+
+
+## The joker under the beam once it has rested on it for JOKER_AIM_DELAY, else -1. Joker models have no
+## collision body (the beam keeps its usual targets), so this is measured from the ray itself.
+func _aimed_joker(delta: float) -> int:
+	var best := -1
+	if _held_joker < 0 and _drag_id < 0 and _beam.visible:
+		var from := _ray.global_position
+		var dir := (_ray.global_basis * _ray.target_position).normalized()
+		var best_along := BEAM_LENGTH
+		if _pointer_valid: # nothing behind what the beam already hits
+			best_along = from.distance_to(_pointer_point) + JOKER_AIM_HALF_WIDTH
+		for uid in _jokers:
+			var inst = _jokers[uid]
+			if not is_instance_valid(inst) or not (inst as Node3D).is_visible_in_tree() or inst.has_meta("held"):
+				continue
+			# the beam has to go through the joker's own box: from its pedestal to the top of its model
+			var node := inst as Node3D
+			var box := AABB(Vector3(-JOKER_AIM_HALF_WIDTH, 0.0, -JOKER_AIM_HALF_WIDTH),
+					Vector3(JOKER_AIM_HALF_WIDTH * 2.0, _joker_top(node), JOKER_AIM_HALF_WIDTH * 2.0))
+			var to_local := node.global_transform.affine_inverse()
+			var hit = box.intersects_ray(to_local * from, to_local.basis * dir)
+			if hit == null:
+				continue
+			var along := from.distance_to(node.global_transform * (hit as Vector3))
+			if along < best_along:
+				best = uid
+				best_along = along
+	if best != _aim_uid:
+		_aim_uid = best
+		_aim_time = 0.0
+	elif best >= 0:
+		_aim_time += delta
+	return _aim_uid if _aim_time >= JOKER_AIM_DELAY else -1
+
 
 ## Touch a 3D joker with either hand: its tooltip appears right above it, turned to you.
 func _update_touch(delta: float) -> void:
@@ -7995,6 +8112,9 @@ func _update_touch(delta: float) -> void:
 				continue
 			if (card as Node3D).global_position.distance_to((hand as Node3D).global_position) < TOUCH_RADIUS * 0.8:
 				found = uid
+	var aimed := _aimed_joker(delta)
+	if found < 0: # a hand on a joker wins over the beam
+		found = aimed
 	if found >= 0:
 		_touch_left = 0.0
 		if found != _touch_uid:
@@ -8012,7 +8132,8 @@ func _update_touch(delta: float) -> void:
 	if touched != null:
 		var anchor := _joker_tip_anchor(touched)
 		var to := _eyes() - anchor.global_position
-		anchor.global_basis = Basis(Vector3.UP, atan2(to.x, to.z)).scaled(Vector3.ONE * TOOLTIP_SCALE)
+		var tip_scale := JOKER_TOOLTIP_SCALE if _jokers.has(_touch_uid) else TOOLTIP_SCALE
+		anchor.global_basis = Basis(Vector3.UP, atan2(to.x, to.z)).scaled(Vector3.ONE * tip_scale)
 
 
 ## The touched 3D joker or rack card, or null.
@@ -8030,7 +8151,8 @@ func _joker_tip_anchor(inst: Node3D) -> Node3D:
 		anchor.name = "TipAnchor"
 		inst.add_child(anchor)
 	# above a joker model; a rack card is lower, its tooltip right above it
-	anchor.global_position = inst.global_position + Vector3(0, 0.24 if _jokers.has(_touch_uid) else 0.16, 0)
+	var above := inst.global_position + Vector3(0, 0.24 if _jokers.has(_touch_uid) else 0.16, 0)
+	anchor.global_position = above.lerp(_eyes(), JOKER_TIP_PULL) if _jokers.has(_touch_uid) else above
 	return anchor
 
 
@@ -8069,7 +8191,10 @@ func _grip_table(hand: XRController3D) -> bool:
 		return true
 	if _try_grab_joker(hand):
 		return true
-	return _try_grab_board_item(hand) # deck, money, coin slot or card stand
+	if _try_grab_board_item(hand): # deck, money, coin slot or card stand
+		return true
+	# nothing within reach: the grip button pulls in the joker under the beam (bare hands use a fist)
+	return not _is_hand_tracking(hand) and _try_grab_aimed_joker(hand, _aimed_joker_uid())
 
 
 ## A blind won in VR (not Solatro): Heartbreaker, Hot Streak and Glass Cannon.
