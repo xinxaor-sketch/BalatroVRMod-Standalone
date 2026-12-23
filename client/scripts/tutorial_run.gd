@@ -25,6 +25,7 @@ signal show_pack(ev: Dictionary)         # a booster pack floats in front of you
 signal hide_pack
 signal show_wheel(on: bool)              # the Wheel of Fortune in front of you (it always lands on WIN!)
 signal effect(kind: String)              # "planet": stars all over the room (main.gd)
+signal open_menu
 signal finished                          # the last page was reached
 signal sfx(right: bool)                  # a move done right (or the wrong way): main.gd plays a sound
 signal layout_lesson(on: bool)           # the ADJUST page: the score tower in the middle (and the layout put back after)
@@ -42,6 +43,7 @@ const CARDS_RIGHT_ID := -703
 const AUDIO_ID := -704
 const MENU_ID := -705                    # BACK TO MENU on the last page
 const UNLOCK_ID := -706                  # UNLOCK on the achievement page
+const OPEN_MENU_ID := -708              # bare hands have no menu button
 const OK_ID := -707                      # GOT IT on a page that only tells something
 const BACKDROP_NAMES := ["DARK", "CASINO"] # main.gd's Backdrop (Background in the VR menu)
 const JIMBO_AT := Vector3(0.6, 0.0, -0.45) # Jimbo stands right of the board (main.gd places him there)
@@ -167,10 +169,38 @@ const STEPS := [
 		"text": "That's all the moves! You can open this tutorial again any time with the VR-TUTORIAL sign on the menu table.\n\nHave fun at the table - and Safe Travels!",
 		"jimbo": "You're ready! Safe Travels!"},
 ]
+## Texts for bare hands (pages not listed keep their text).
+const HAND_PAGES := {
+	"01_hands": {"text": "I'm Jimbo, and I'll show you the most important moves - one at a time.\n\nWhich hand points the laser beam, and which holds your cards? Point at your choice and PINCH (thumb and index together). A pinch is your click everywhere."},
+	"02_select": {"text": "Your cards are in your {cards} hand now. Point the beam of your {point} hand at a card and pinch to select it - pinch again to unselect it.\n\nYOUR TURN: select at least 2 cards."},
+	"03_move_card": {"text": "You can put your cards in any order you like. Point at a card and HOLD the pinch - the card lifts out of the fan. Move onto another card and release the pinch there.\n\nYOUR TURN: move a card to another place in your hand."},
+	"04_flick": {"text": "To GRAB, close your middle, ring and little fingers; open them to let go. Grab the selected cards with your {point} hand and toss them towards the table with a quick flick of the wrist.\n\nYOUR TURN: play your selected cards with a flick.", "nope": "Grab the cards and flick them"},
+	"06_shoulder": {"text": "Cards you don't want go over your shoulder! Select them, grab them (close three fingers) and open your hand behind your head.\n\nYOUR TURN: discard cards over your shoulder."},
+	"07_discard_box": {"text": "Tidier: select cards, grab them and hold them over the SELL / DISCARD box on the table. Open your fingers there and they drop in.\n\nYOUR TURN: discard cards into the box."},
+	"09_sort_stick": {"title": "Sort: close your card hand", "text": "Your hand can be sorted by rank or by suit. With nothing else in reach, close the middle, ring and little fingers of your {cards} hand.\n\nYOUR TURN: sort your cards that way.", "nope": "Sorted! Now close the three fingers of your {cards} hand", "jimbo": "Close your hand!"},
+	"10_sort_turn": {"text": "Or turn your {cards} hand on its side, as if you showed your cards to someone next to you. A blue SORT button appears: point at it and pinch.\n\nYOUR TURN: sort by turning your hand and pressing SORT."},
+	"12_shop_grab": {"text": "In the shop everything stands on the sales counter. Reach out, grab the joker (close three fingers), pull it towards you and open your hand. Bought!\n\nYOUR TURN: buy the joker by grabbing it."},
+	"13_reroll": {"text": "The reroll machine puts new things on the counter - for a few dollars. Grab the ball of its lever and pull it down, like a slot machine.\n\nYOUR TURN: pull the lever of the reroll machine."},
+	"14_pack_tear": {"text": "A booster pack floats in front of you. Grab it with BOTH hands and pull your hands apart - rip!\n\nYOUR TURN: tear the pack open with both hands."},
+	"15_pack_laser": {"text": "In a hurry? Point the beam at the pack and pinch - it opens at once.\n\nYOUR TURN: open the pack with the laser.", "nope": "Not this time - point at it and pinch"},
+	"16_use_throw": {"text": "Tarot, planet and spectral cards wait in the card stand. Grab the planet card with your {point} hand and throw it up - open your fingers above your head.\n\nYOUR TURN: use the planet card by throwing it up."},
+	"17_use_hand": {"text": "Every card also works like this: grab it with your {point} hand, hold it right at your {cards} hand - it glows gold there - then let go.\n\nYOUR TURN: use The Hermit by putting it onto your {cards} hand."},
+	"18_wheel": {"text": "When you use the Wheel of Fortune card, this wheel stands in front of you. Swipe it with your hand, or grab its rim and swing it round. WIN! gives a joker an edition.\n\nYOUR TURN: spin the wheel!"},
+	"19_joker_order": {"text": "Your jokers count from LEFT to RIGHT - so their order matters! Grab a joker, carry it and put it down at another place on the board.\n\nYOUR TURN: put the jokers in the order 3 - 1 - 2, from left to right."},
+	"20_joker_sell": {"text": "Don't need a joker any more? Grab it and let go of it right over the SELL / DISCARD box. You get its sell value.\n\nYOUR TURN: sell one of your jokers."},
+	"21_adjust": {"text": "Press OPEN VR MENU below and choose ADJUST VR LAYOUT. Grab the score tower's yellow ball with your RIGHT hand and move it. While holding it, spread or close the thumb and index of your LEFT hand to resize it.\n\n(Your own layout is put back afterwards.)\n\nYOUR TURN: move and resize the score tower."},
+	"22_backgrounds": {"text": "You can play in two surroundings: DARK and the CASINO. Press OPEN VR MENU below, then BACKGROUND to switch.\n\nYOUR TURN: switch through both backgrounds."},
+	"23_options": {"text": "Everything can be made calmer or simpler in the VR menu:\n\nCALM LIGHTS - no flickering lights\nJIMBO - send me away\nCASINO SOUNDS - the casino's sound effects\nHANDS - the virtual hands\n\nPress GOT IT to go on."},
+	"24_achievement": {"text": "Things only VR lets you do unlock achievements. Press UNLOCK for your first one! Then press OPEN VR MENU, choose ACHIEVEMENTS and switch the reward OFF.\n\nYOUR TURN: unlock the achievement, then switch its reward OFF."},
+}
+# skipped with bare hands: the A / B buttons; over the shoulder (the headset can't see the hand there);
+# the sideways hand (sorting is taught by the page before)
+const CONTROLLER_ONLY := ["05_play_button", "06_shoulder", "08_discard_button", "10_sort_turn"]
 const PRAISE := ["Well done!", "Nice!", "Great!", "Perfect!", "That's it!"]
 
 var active := false
 var left_handed := false
+var bare_hands := false                  # set by main.gd (set_bare_hands)
 var desktop := false                     # no VR: any way counts (testing on the PC)
 var joker_node: Callable                 # (uid) -> Node3D: a joker on the board (main.gd)
 
@@ -267,9 +297,32 @@ func stop() -> void:
 	_clear_fakes()
 
 
+## Hands or controllers: the page shown is rewritten; the pages that need buttons are skipped.
+func set_bare_hands(on: bool) -> void:
+	if on == bare_hands or _done_t > 0.0:
+		return
+	bare_hands = on
+	if not active:
+		return
+	if bare_hands and str(STEPS[_step]["id"]) in CONTROLLER_ONLY:
+		_go(_step + 1)
+	else:
+		_show_step()
+
+
+## The current page, with its bare-hands texts when playing without controllers.
+func _page() -> Dictionary:
+	var page: Dictionary = STEPS[_step]
+	if bare_hands and HAND_PAGES.has(page["id"]):
+		return page.merged(HAND_PAGES[page["id"]], true)
+	return page
+
+
 func _go(i: int) -> void:
 	var was: String = STEPS[_step]["phase"]
 	_step = clampi(i, 0, STEPS.size() - 1)
+	while bare_hands and str(STEPS[_step]["id"]) in CONTROLLER_ONLY:
+		_step += 1
 	_step_time = 0.0
 	_done_t = -1.0
 	var phase: String = STEPS[_step]["phase"]
@@ -310,7 +363,7 @@ func _go(i: int) -> void:
 		_selected.clear()
 	_show_step()
 	_publish()
-	say.emit(_fill(str(STEPS[_step].get("jimbo", ""))))
+	say.emit(_fill(str(_page().get("jimbo", ""))))
 
 
 ## The page's move was done: "WELL DONE!", then the next page.
@@ -381,6 +434,8 @@ func press(id: int) -> void:
 		NEXT_ID:
 			if _buttons[NEXT_ID]["on"]:
 				_go(_step + 1) # (skipped)
+		OPEN_MENU_ID:
+			open_menu.emit()
 		AUDIO_ID:
 			if _voice.stream != null:
 				_voice.play()
@@ -393,6 +448,7 @@ func press(id: int) -> void:
 				unlock.emit()
 				sfx.emit(true)
 				_show_button(UNLOCK_ID, false)
+				_show_button(OPEN_MENU_ID, bare_hands)
 				_status.text = "NOW SWITCH ITS REWARD OFF"
 				hint.emit("Reward: a rainbow laser beam!")
 		CARDS_LEFT_ID, CARDS_RIGHT_ID:
@@ -453,7 +509,7 @@ func _wanted(cmd: String, how: String) -> bool:
 
 
 func _nope() -> void:
-	var text := _fill(str(STEPS[_step].get("nope", "")))
+	var text := _fill(str(_page().get("nope", "")))
 	if text != "":
 		hint.emit(text)
 	sfx.emit(false)
@@ -909,7 +965,7 @@ func _fill(text: String) -> String:
 
 
 func _show_step() -> void:
-	var s: Dictionary = STEPS[_step]
+	var s: Dictionary = _page()
 	var total := STEPS.size() - 1
 	_counter.text = "STEP %d / %d" % [_step + 1, total] if _step < total else "FINISHED"
 	_bar.scale.x = maxf(float(_step) / total, 0.001)
@@ -952,6 +1008,11 @@ func _show_step() -> void:
 	(_buttons[NEXT_ID]["label"] as Label3D).text = "NEXT SLIDE (%d)" % int(NEXT_AFTER)
 	_load_media(str(s["id"]))
 	_load_voice(str(s["id"]))
+	if bare_hands and HAND_PAGES.has(s["id"]): # (the recording talks about controllers)
+		_voice.stop()
+		_voice.stream = null
+		_show_button(AUDIO_ID, false)
+	_show_button(OPEN_MENU_ID, bare_hands and (s["phase"] in ["adjust", "backgrounds"] or (s["phase"] == "achievement" and _unlocked)))
 	GameFont.apply_to(self)
 
 
@@ -1014,6 +1075,7 @@ func _build_board() -> void:
 	_deck_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_deck_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_deck_label.visible = false
+	_button(root, "OPEN VR MENU", OPEN_MENU_ID, Vector3(TEXT_X + TEXT_W * 0.5, 0.12, 0.0), Vector2(0.24, 0.06), Color(0.33, 0.45, 0.62), 36)
 	_button(root, "UNLOCK", UNLOCK_ID, Vector3(TEXT_X + TEXT_W * 0.5, 0.12, 0.0), Vector2(0.2, 0.06), Color(0.85, 0.6, 0.1), 40)
 	_voice = AudioStreamPlayer3D.new()
 	_voice.position = Vector3(0, BOARD.y * 0.5, 0.05)

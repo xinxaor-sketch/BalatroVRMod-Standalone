@@ -2647,6 +2647,8 @@ func _update_deck_hover() -> void:
 	if over and _state.get("overlay", false) and not _state.get("viewing_deck", false):
 		return # another menu is open; don't stack "View Deck" on top of it
 	_deck_hover = over
+	if _tut_run != null and _tut_run.active: # (the DECK page of the VR TUTORIAL waits for this)
+		_tut_run.command({"cmd": "deck_view", "on": over}, "")
 	# the deck at a glance (suit x rank) floats above the pile - no longer the game's "View Deck" menu
 	if _deck_grid != null:
 		_deck_grid.set_open(over)
@@ -3480,7 +3482,7 @@ func _update_hand_tracking_grips(delta: float) -> void:
 
 ## In Adjust VR Layout, a left-hand thumb/index pinch does the same as the A button:
 func _update_calibration_exit_pinch() -> void:
-	if not _calibrating:
+	if not _calibrating or _calib_grabbed != "": # (while something is held, the pinch resizes it)
 		_calib_left_pinch_latched = false
 		return
 	var tracker := _hand_tracker_for_controller(_left)
@@ -6567,6 +6569,7 @@ func _build_table_fun() -> void:
 		if _jimbo != null and _jimbo.visible and text != "":
 			_jimbo.say(text))
 	_tut_run.leave.connect(_leave_vr_tutorial)
+	_tut_run.open_menu.connect(_toggle_wrist_menu)
 	_tut_run.set_hands.connect(_set_left_handed) # (saved in the settings, like "Switch Hands")
 	_tut_run.show_pack.connect(_show_pack)
 	_tut_run.hide_pack.connect(func():
@@ -7939,6 +7942,12 @@ func _animate_table_fun(delta: float) -> void:
 	_animate_selling_jokers(delta)
 	_update_touch(delta)
 	_update_wrist_counts()
+	if _tut_run != null and _tut_run.active and _vr:
+		# (a hand out of sight changes nothing: only a tracked hand or a tracked controller does)
+		if _is_hand_tracking(_point) or _is_hand_tracking(_holder):
+			_tut_run.set_bare_hands(true)
+		elif _point.get_has_tracking_data():
+			_tut_run.set_bare_hands(false)
 	if _jimbo.visible: # he sits across the table, on its surface - wherever the joker board was put
 		var at := _table_frame() * JIMBO_SPOT
 		if _tut_run != null and _tut_run.visible: # the VR TUTORIAL: he stands beside its board, not behind it
